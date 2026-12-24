@@ -598,7 +598,14 @@ The import has three steps, each a separate, reviewable change:
 3. **Change behaviour** as in the table above, with the controller's own tests.
    The TUSB1210's differences come in as parameters with the USB3300's behaviour kept, so the upstream testbench still applies (see [other ULPI PHYs](#other-ulpi-phys)).
 
-Before and after step 2, run the upstream testbench (`test/bench` in the upstream repository, with its ULPI PHY model) on both the imported and the rewritten files to show that the behaviour is unchanged.
+Two tests together show that step 2 leaves the behaviour unchanged:
+
+- **The upstream testbench** (`test/bench` in the upstream repository, with its ULPI PHY model), run by `dv/upstream_bench.sh` on both the imported and the rewritten files.
+  It shows that the modules work together through register accesses, a bus reset with chirp, and control, bulk and PING transactions.
+  It does not see much else: of twelve deliberate bugs in `usb_sof.v` and `usb_xact.v` it caught three: the SOF's identifier, the ACK's identifier and the CRC16 of the data sent.
+  It missed errors in the SOF's CRC5 and period, the split token and its CRC5, the ACK after a complete-split, the response timeout, the guard window and the check of a received CRC16.
+- **A comparison with the imported module** for each rewritten module: a Verilator test that gives both the same random inputs and checks that their outputs are equal in every cycle.
+
 Step 2 is the only step where a diff against `hw/vendor/elixir_hls_usb_host` is meaningful.
 After step 3 the vendored copy is history, not a reference.
 

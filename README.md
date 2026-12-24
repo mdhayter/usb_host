@@ -60,6 +60,11 @@ They need Pavona's Python environment in `.venv`, and the Verilator that its Baz
 A test is a `<name>_tb.core` with a `<name>_tb.sv` in `dv/` that prints `PASS <name>_tb`; the scripts find it by its name.
 The output goes to `build/`.
 
+`hw/ip/usb_ehci/dv/upstream_bench.sh` runs the testbench of the project the link layer was imported from, on the imported files and on the rewritten ones that replace them.
+It needs Icarus Verilog (`iverilog` and `vvp` in `PATH`; tested with 14.0 devel, upstream uses 12) and network access the first time, to fetch the testbench and LiteX at fixed commits into `build/`.
+It takes about 20 seconds.
+See [what it shows](hw/ip/usb_ehci/doc/architecture.md#steps) and what it doesn't.
+
 ## Generated files
 
 The register and interface documentation is generated with Pavona's `regtool` from a Pavona checkout, whose Python environment provides its dependencies:

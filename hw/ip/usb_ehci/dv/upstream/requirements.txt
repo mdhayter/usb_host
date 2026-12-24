@@ -1,0 +1,7 @@
+# Python packages for upstream_bench.sh. LiteX is a commit from the time of the imported RTL: its
+# last release on PyPI (2024.12) is too old for the testbench.
+litex @ git+https://github.com/enjoy-digital/litex@210fd960858244439d7cb0d3a5073fa0803930a5
+migen==0.10.0
+packaging==26.4
+pyserial==3.5
+requests==2.34.2
