@@ -11,12 +11,12 @@
   one_paragraph_desc: '''
   A USB 2.0 high-speed (480 Mbit/s) host controller with the Enhanced Host Controller Interface (EHCI 1.0), so that a standard EHCI driver (Linux's, TinyUSB's, U-Boot's) can drive it.
   It walks the EHCI periodic and asynchronous schedules in memory through a TL-UL host port, and runs the transactions on each root-hub port through a UTMI+ PHY interface, with a ULPI adapter for an external PHY.
-  Full- and low-speed devices on a root-hub port are handed to a companion controller (Pavona's OHCI host, usb_ohci) through the port routing logic, or, as a build option, served by an integrated transaction translator on the root port.
+  Full- and low-speed devices on a root-hub port are served by an integrated transaction translator on the root port, or, as a build option, handed to a companion controller (Pavona's OHCI host, usb_ohci) through the port routing logic.
   Full- and low-speed devices behind a high-speed hub are reached with split transactions, as EHCI requires.
   '''
   // Not yet in Pavona's list of known IP identifiers (util/reggen/ip_block.py): take a number
-  // when the block goes upstream. 46 is Wren's usb_ohci.
-  cip_id:             "47",
+  // when the block goes upstream. 46 is Wren's usb_ohci and 47 its rv_core_kudu.
+  cip_id:             "48",
   design_spec:        "../doc",
   hw_checklist:       "../doc/checklist",
   version:            "0.1.0",
@@ -91,20 +91,20 @@
     { name:    "Companion",
       desc:    '''
                Build the companion port interface: a full- or low-speed device on a root-hub port is handed to a companion OHCI controller through port routing (EHCI section 4.2).
+               An alternative to RootPortTt: the two must not both be set.
                ''',
       type:    "bit",
-      default: "1'b1",
+      default: "1'b0",
       local:   "false",
       expose:  "true"
     },
     { name:    "RootPortTt",
       desc:    '''
-               Build the integrated root-port transaction translator in place of the companion port interface (see ../doc/root_port_tt.md).
-               The register interface (PORTSC.PSPD, USBMODE) is defined; the translator itself is a stub in this version.
-               Companion and RootPortTt must not both be set.
+               Build the integrated root-port transaction translator, which serves full- and low-speed devices on a root-hub port without a companion controller (see ../doc/root_port_tt.md).
+               With neither RootPortTt nor Companion, the controller is high-speed only.
                ''',
       type:    "bit",
-      default: "1'b0",
+      default: "1'b1",
       local:   "false",
       expose:  "true"
     },
@@ -279,11 +279,6 @@
         { bits: "5",
           name: "root_port_tt",
           desc: "RootPortTt: the integrated root-port transaction translator is built.",
-          resval: "x"
-        }
-        { bits: "6",
-          name: "root_port_tt_stub",
-          desc: "The root-port transaction translator is the stub: every split transaction to it ends with a transaction error.",
           resval: "x"
         }
         { bits: "11:8",

@@ -35,10 +35,10 @@ On a new connection (`CCS` = 1):
 1. Wait at least 100 ms for the connection to settle (USB 2.0 section 7.1.7.3).
 2. If `PORTSC.LS` shows K (a low-speed device) and the controller has a companion, set `PORTSC.PO` without a reset: the companion's driver takes it from there.
 3. Otherwise set `PORTSC.PR`, wait at least 10 ms, clear `PORTSC.PR`, and wait for it to read 0 (the controller finishes the reset within 2 ms).
-4. If `PORTSC.PED` is 1, the device is high speed: enumerate it with the asynchronous schedule.
+4. If `PORTSC.PED` is 1 and, with the root-port transaction translator, `PORTSC.PSPD` is 2, the device is high speed: enumerate it with the asynchronous schedule.
 5. If `PORTSC.PED` is 0 and the controller has a companion, the device is full speed: set `PORTSC.PO`.
-6. With the root-port transaction translator, read `PORTSC.PSPD` for the speed; a full- or low-speed device is enumerated through the root hub's transaction translator, with hub address 0 and the port's number in its queue heads.
-   In this version the translator is a stub, and transfers to such a device fail (see [root_port_tt.md](root_port_tt.md)).
+6. With the root-port transaction translator, a full- or low-speed device (`PORTSC.PSPD` 0 or 1) is enumerated through the root hub's transaction translator, with hub address 0 and the port's number in its queue heads.
+   See [root_port_tt.md](root_port_tt.md).
 
 ## Common Examples
 

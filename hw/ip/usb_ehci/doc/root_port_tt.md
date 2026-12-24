@@ -1,8 +1,8 @@
 # Root-Port Transaction Translator
 
-This document describes the integrated root-port transaction translator, the build option `RootPortTt`.
-In this version the option builds a stub: the register interface is complete and the translator answers every split transaction with an error.
-The document describes both the stub and the translator that will replace it.
+This document describes the integrated root-port transaction translator, the parameter `RootPortTt`, on by default.
+It is how `usb_ehci` serves full- and low-speed devices on its root ports, and it is part of the design from the start: the link, port control and transaction engine are built with it in mind.
+The companion controller (`Companion`) is the alternative, and is later work.
 
 ## Why
 
@@ -25,7 +25,8 @@ There is no companion controller, no port hand-over and no switching of the PHY 
 | Linux | `generic-ehci` with `companion`, and `generic-ohci` | `generic-ehci` with `has-transaction-translator`, and `CONFIG_USB_EHCI_ROOT_HUB_TT` |
 | Split scheduling | Linux, for devices behind hubs | Linux, for devices behind hubs and on root ports |
 | PHY use | High-speed data mode, and full-speed serial mode while the companion owns the port | Data mode at every speed |
-| Full- and low-speed on a root port | Working today (`usb_ohci`) | New RTL |
+| PHYs | Needs the full- and low-speed serial mode | Any UTMI+ or ULPI PHY, with or without serial mode |
+| Full- and low-speed on a root port | `usb_ohci` works today; the port routing is new RTL | New RTL |
 
 The root-port TT is not in the EHCI specification.
 It was introduced by ARC's controller and continued in the ChipIdea controller family (later TDI, then Synopsys), and is in many embedded SoCs (NXP i.MX and i.MX RT, Xilinx Zynq-7000 and others).
@@ -33,7 +34,7 @@ It was introduced by ARC's controller and continued in the ChipIdea controller f
 
 ## The register interface
 
-The option changes three things that software sees, all at the positions the ARC-derived controllers use:
+The translator changes three things that software sees, all at the positions the ARC-derived controllers use:
 
 - **`HCSPARAMS.N_CC` and `N_PCC` are 0:** there is no companion.
 - **`PORTSC.PSPD` (bits 27:26):** the speed of the device on the port, 0 full, 1 low, 2 high.
@@ -44,7 +45,7 @@ The option changes three things that software sees, all at the positions the ARC
   The controller is always a host, so the field is stored and read back and has no other effect.
   Because `USBMODE` takes the place of the ninth `PORTSC`, the controller has at most eight ports.
 
-`BUILD_CONFIG.ROOT_PORT_TT` tells software the option is built, and `BUILD_CONFIG.ROOT_PORT_TT_STUB` that it is the stub.
+`BUILD_CONFIG.ROOT_PORT_TT` tells software that the translator is built.
 
 ## How Linux uses it
 
@@ -61,18 +62,10 @@ From the Linux sources (`drivers/usb/host/ehci-*.c`, `drivers/usb/core/hcd.c`):
 
 TinyUSB's EHCI driver is mostly used on NXP i.MX RT parts, which have this TT; whether it handles a root-port full- or low-speed device through it is to be checked.
 
-## The stub
+## Speed of the device
 
-With `RootPortTt` in this version:
-
-- The register interface above is complete: `HCSPARAMS`, `PORTSC.PSPD` and `USBMODE` behave as described.
-- Port control detects the speed of a device on a root port (a high-speed device by its chirp during reset, full and low speed by the line state before reset) and reports it in `PORTSC.PSPD`.
-  A full- or low-speed device's port ends its reset enabled, as on a controller with a root-port TT.
-- Every split transaction addressed to the root hub (hub address 0) ends at once with a transaction error, without anything on the wire.
-  The queue's error counter then halts it as for any repeated error, and the driver reports the device as not working.
-- Nothing is sent on the wire at full or low speed: no SOF, no keep-alive.
-
-The stub lets the register interface, the device tree binding and Linux's handling of the root port be tested, and a build with no companion be measured for area, before the translator exists.
+Port control finds the speed of a device on a root port: high speed by its chirp during reset, full and low speed by the line state before reset.
+It reports the speed in `PORTSC.PSPD`, sets the port's `XcvrSelect` and `TermSelect` to match, and ends the reset with the port enabled at any speed.
 
 ## The translator
 
@@ -110,16 +103,20 @@ The transaction engine's packet layer (PIDs, CRC, handshakes) does not depend on
 
 ## Plan
 
-1. **Now:** the stub, as above, so that a `RootPortTt` build can be integrated and measured.
-2. **After phase d of the [build plan](architecture.md#build-plan) (split transactions):** the schedule engine then handles split QHs and siTDs fully, which is most of what the translator needs from it.
-   Replace the stub with the translator for non-periodic (control and bulk) transactions, then interrupt, then isochronous.
-3. **Then:** run the companion and root-port TT builds on the same board, measure the area saved (about 2,100 LUTs for `usb_ohci`, plus the port routing), and decide whether to keep the companion option.
+The translator is built in steps, alongside the parts of the controller it depends on (see the [build plan](architecture.md#build-plan)):
+
+1. **Design first:** settle the open questions below before the link layer is changed, because they decide its interfaces.
+2. **Link layer:** full- and low-speed operation in the PHY adapter, the link, the frame timer, port control and the transaction engine, tested with full- and low-speed device models.
+3. **Control and bulk:** with split transactions on the asynchronous schedule.
+4. **Interrupt:** with split transactions on the periodic schedule.
+5. **Isochronous:** with siTDs.
+
+Until step 3 is done, a split transaction to the root hub ends with a transaction error, so a full- or low-speed device on a root port fails to enumerate and nothing else is affected.
 
 ## Open questions
 
-These wait until the translator is designed, once the rest of the controller is working.
-
+These are settled by the design step, before the link layer is changed.
 
 - Whether the translator should use the transaction engine and link (with a speed setting) or a small full- and low-speed engine of its own on the port.
 - How many periodic transactions per microframe the translator must buffer, given how Linux budgets a single-TT hub.
-- Whether TinyUSB's EHCI driver supports a root-port TT in the configuration Pavona's tests would use.
+- Whether TinyUSB's EHCI driver supports a root-port TT in the configuration Pavona's tests would use, since the first board tests in Wren depend on it.

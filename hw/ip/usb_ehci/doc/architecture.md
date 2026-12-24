@@ -10,10 +10,9 @@ Where this document gives a size, a depth or a latency, it is an estimate to be 
 ## Goals
 
 - A USB 2.0 high-speed (480 Mbit/s) host controller that a standard EHCI 1.0 driver runs unchanged: Linux's `ehci-platform` (`generic-ehci`), TinyUSB's EHCI host and U-Boot's `ehci-generic`.
-- Full- and low-speed devices on a root port served by a companion controller, Pavona's OHCI host (`usb_ohci`), through EHCI port routing.
-  The companion is already working on the FPGA, so this needs the least new RTL.
+- Full- and low-speed devices on a root port served by an integrated root-port transaction translator, so that one controller serves every speed (see [root_port_tt.md](root_port_tt.md)).
 - Full- and low-speed devices behind a high-speed hub served by split transactions, which every EHCI controller must support.
-- As a build option, an integrated root-port transaction translator in place of the companion, so that one controller serves every speed (see [root_port_tt.md](root_port_tt.md)).
+- As a build option for later, a companion controller, Pavona's OHCI host (`usb_ohci`), in place of the translator, through EHCI port routing.
 - A comportable Pavona block: TL-UL device and host ports, the standard interrupt and alert registers, bus integrity, and documentation, testplan and checklist in Pavona's form, so that it can go upstream.
 - A first target of the Digilent Genesys 2 FPGA board, with its TUSB1210 ULPI PHY, in two systems: Wren (a Pavona top with an Ibex) and Mocha (a CHERI CVA6 system).
 - Other boards with other ULPI PHYs, the USB3300 first: the TUSB1210 is the target, not an assumption (see [other ULPI PHYs](#other-ulpi-phys)).
@@ -35,7 +34,7 @@ These are also left out of the first version, with no capability field to say so
 
 - High-bandwidth isochronous and interrupt endpoints (`Mult` 2 or 3, up to three packets in one microframe): the controller runs one packet per microframe for each iTD transaction or periodic QH (see [packet buffers](#packet-buffers-and-turnaround)).
   An iTD transaction or periodic QH with `Mult` above 1 gets that one packet and its Transaction Error status bit (`XactErr`) set, so the driver sees the shortfall; the queue is not halted.
-- PHYs without the full- and low-speed serial mode (see [routing to the companion](#port-control-and-routing)).
+- With `Companion`, PHYs without the full- and low-speed serial mode (see [routing to the companion](#port-control-and-routing)).
 - More than two ports: `NumPorts` is 1 or 2, though the registers have room for eight (`MaxPorts`).
 
 ## Layers
@@ -50,6 +49,7 @@ flowchart TD
   dma["DMA engine (TL-UL host, or AXI4 for Mocha)"]
   xsched["Microframe scheduler (per-microframe budget, ordering)"]
   xact["Transaction engine (tokens, data, handshakes, splits, CRC, timeouts)"]
+  tt["Root-port transaction translator (splits to the root hub, run at full or low speed)"]
   buf["Packet buffers (dual-clock)"]
   port["Port control (connect, reset and chirp, suspend, resume, routing)"]
   link["Link (UTMI+ client, transmit arbiter, frame timer)"]
@@ -58,6 +58,8 @@ flowchart TD
   sched --> dma
   sched --> xsched
   xsched --> xact
+  xsched --> tt
+  tt -->|"directly or through the transaction engine: open"| link
   dma <--> buf
   xact <--> buf
   regs --> port
@@ -73,8 +75,9 @@ flowchart TD
 | DMA engine | `clk_i` | Reads and writes memory in bursts of up to 64 bytes, through the TL-UL host port or an AXI4 back-end: descriptors for the schedule engine, packet data to and from the packet buffers | No |
 | Microframe scheduler | `clk_usb_i` | Orders requests within a microframe (periodic first), and starts a transaction only if it fits before the next SOF | No |
 | Transaction engine | `clk_usb_i` | Runs one transaction: token, optional data, handshake, with start- and complete-split, PING, CRC5 and CRC16 and the turnaround timeout | No |
+| Root-port transaction translator | `clk_usb_i` | Runs the split transactions addressed to the root hub as full- or low-speed transactions on the root port (see [root_port_tt.md](root_port_tt.md)) | No |
 | Packet buffers | both | Hold OUT data before it is sent and IN data before it is written to memory | No |
-| Port control | `clk_usb_i` | Per port: power, connect and disconnect, reset with the high-speed detection handshake, suspend and resume, test modes, and routing to the companion | Partly (`PORTSC`) |
+| Port control | `clk_usb_i` | Per port: power, connect and disconnect, reset with the high-speed detection handshake, suspend and resume, test modes, the speed of the device, and with `Companion` routing to the companion | Partly (`PORTSC`) |
 | Link | `clk_usb_i` | The UTMI+ client: sends and receives packets, shares the transmit side between SOF, chirp and transactions, and keeps the frame and microframe timer | No |
 | PHY adapter | `clk_usb_i` | Converts UTMI+ to ULPI for an external PHY (`usb_ehci_ulpi`, instantiated at the chip level), or nothing with a UTMI+ PHY macro | No |
 
@@ -127,7 +130,7 @@ Registers whose fields the controller changes in ways reggen cannot express are 
 The EHCI interrupt is a Pavona status interrupt: `INTR_STATE.EHCI` follows (`USBSTS` and `USBINTR`) after the interrupt threshold, and is cleared by clearing the `USBSTS` bits.
 EHCI's interrupt threshold (`USBCMD.ITC`) delays `USBINT` and `USBERRINT` to the end of a microframe count; the other interrupts are immediate.
 
-`PORTSC` has room for eight ports (`MaxPorts`), because the root-port transaction translator option puts `USBMODE` where the ninth `PORTSC` would be, as the controllers that introduced it do.
+`PORTSC` has room for eight ports (`MaxPorts`), because the root-port transaction translator puts `USBMODE` where the ninth `PORTSC` would be, as the controllers that introduced it do.
 
 ## EHCI concepts
 
@@ -183,7 +186,7 @@ Terms that come from USB itself cite the [Universal Serial Bus Specification, re
 
 - **Transaction translator, TT (USB 2.0 sections 5.10 and 11.14):** the part of a high-speed hub that runs full- and low-speed transactions on its downstream ports for a high-speed host.
   The host talks to it only in high-speed split transactions.
-  The root-port TT option puts one in this controller's own ports (see [Root-port transaction translator option](#root-port-transaction-translator-option)).
+  The root-port TT puts one in this controller's own ports (see [Root-port transaction translator](#root-port-transaction-translator)).
 - **Split transaction (sections 4.12.1 to 4.12.3):** a full- or low-speed transaction sent through a TT in two halves.
   The start-split (`SSPLIT`) hands the TT the token and any OUT data; the complete-split (`CSPLIT`) collects the result, IN data or handshake, one or more microframes later.
   Control and bulk splits are in the asynchronous schedule and retry the complete-split until the TT has an answer; periodic splits are timed by the masks.
@@ -301,7 +304,8 @@ They need a more complex allocator, and small packets are limited by descriptor 
 The transaction engine runs one transaction at a time: SETUP, OUT, IN or PING, optionally preceded by a start- or complete-split token (`SSPLIT`, `CSPLIT`).
 It does not need the high-bandwidth PID sequences (DATA2, DATA1, MDATA), since high-bandwidth endpoints are not supported.
 It generates CRC5 and CRC16, checks received CRC16, applies the turnaround timeout and reports the handshake or data PID.
-Its starting point is the imported `usb_xact.v`, which already does all of this.
+Its starting point is the imported `usb_xact.v`, which already does all of this at high speed.
+The turnaround timeout and inter-packet delays follow the port's speed, for the root-port transaction translator.
 
 The microframe scheduler in front of it takes requests from the schedule engine's FIFO and starts each only if it fits before the next SOF, from the packet length and the bit-stuffing worst case (USB 2.0 section 5.11.3).
 This replaces the imported engine's fixed guard window (`GUARD_LO`, `GUARD_HI`).
@@ -314,6 +318,7 @@ A transmit arbiter shares it between the chirp sequencer, the SOF generator and 
 
 The frame timer counts microframes (7500 `clk_usb_i` cycles each), generates the SOF token at the start of each one with the frame number from `FRINDEX[13:3]`, and gives the scheduler the time left in the microframe.
 It runs whenever the controller runs, so `FRINDEX` advances only then, as EHCI requires.
+On a port with a full-speed device it sends a full-speed SOF once per frame, and with a low-speed device the keep-alive (an EOP), in place of the microframe SOFs.
 
 The first version supports one or two ports (`NumPorts`); the registers have room for eight (`MaxPorts`), so more ports need no change to the register map.
 With two ports, each has its own link, PHY interface and frame timer phase, and they share one transaction engine and one packet buffer: the engine runs on one port at a time, so the ports take turns within each microframe.
@@ -324,7 +329,7 @@ Each port has a state machine following EHCI section 4.2 and USB 2.0 section 11.
 
 - **Connect:** seen on `LineState` while the port is powered and not enabled; `PORTSC.LS` shows the line so that software can recognise a low-speed device (K) before reset.
 - **Reset:** `PORTSC.PR` drives SE0, and the chirp sequencer (from the imported `usb_hs_chirp.v`) answers a device's chirp K with the host's K-J sequence within 100 us.
-  If the device chirped, the port ends the reset enabled at high speed; if not, it ends disabled, and software hands it to the companion.
+  If the device chirped, the port ends the reset enabled at high speed; if not, it ends enabled at full or low speed for the root-port transaction translator, or, with `Companion`, disabled, and software hands it to the companion.
 - **Disconnect at high speed:** from UTMI+ `HostDisconnect`, which the PHY reports from its envelope detector during SOF EOPs.
 - **Suspend and resume:** SOFs stop on a suspended port; resume (K) is driven by `PORTSC.FPR` or detected from the device, and ends with the low-speed EOP that returns the port to high speed.
 - **Test modes:** `PORTSC.PTC` drives the USB 2.0 test patterns.
@@ -339,9 +344,10 @@ The port power switch follows the owner: `PORTSC.PP` while this controller owns 
 
 A disconnect while the companion owns a port returns the port to this controller (`PO` clears), so that the next device is checked for high speed first.
 
-**PHYs without serial mode are not supported for now.**
+**`Companion` needs a PHY with the serial mode.**
 A UTMI+ PHY macro may not offer the serial mode (it is optional in UTMI+, and eUSB2 PHYs leave it out).
-On such a PHY the companion would need the PHY's full-speed parallel mode instead, which `usb_ohci` does not have, or the root-port transaction translator; either is later work.
+On such a PHY the companion would need the PHY's full-speed parallel mode instead, which `usb_ohci` does not have.
+The root-port transaction translator uses the parallel modes only, so it has no such limit.
 
 ## PHY adapter
 
@@ -463,11 +469,11 @@ Its successor, the USB3320 (data sheet DS00001792E, section 7.1.3), does have bo
 - **USB IO & Power Management** at 0x39 (set 0x3A, clear 0x3B): `SwapDP/DM` [1] swaps D+ and D- so a board need not cross its traces. That is a board fix that must be set before the port is used, as tuning is.
 It also supports extended access (0x00 to 0x3F through the 0x2F escape), and reads 0x0424 and 0x0007 as its IDs.
 
-## Root-port transaction translator option
+## Root-port transaction translator
 
-With `RootPortTt`, the companion port interface is not built, and full- and low-speed devices on a root port are served by a transaction translator inside the controller.
+With `RootPortTt`, the default, the companion port interface is not built, and full- and low-speed devices on a root port are served by a transaction translator inside the controller.
 Linux supports this form of controller, which is common in embedded SoCs, with the device-tree property `has-transaction-translator`.
-The registers are defined (`PORTSC.PSPD`, `USBMODE`), and the translator is a stub in the first version.
+It adds `PORTSC.PSPD` and `USBMODE` to the registers.
 See [root_port_tt.md](root_port_tt.md).
 
 ## Integration
@@ -486,7 +492,8 @@ Mocha's peripherals are on TL-UL behind an AXI-to-TL-UL bridge, and its memory i
 
 - **Registers:** the device port goes on Mocha's peripheral crossbar like the other TL-UL peripherals.
 - **DMA:** the AXI4 back-end (see [DMA engine](#dma-engine)), straight to memory, as Mocha's OHCI (SpinalHDL's AXI4 variant) does today; not the TL-UL port through a TL-UL-to-AXI bridge, which would add latency and turn every word into a single-beat AXI transaction.
-- **One USB manager on the crossbar:** Mocha's chip-level USB wrapper (today `usb_ohci_wrapper.sv`) merges the OHCI's and `usb_ehci`'s AXI4 ports into one with the PULP `axi_mux` Mocha already vendors, which adds an ID bit to route responses back.
+- **One USB manager on the crossbar:** with the root-port transaction translator, `usb_ehci` replaces the OHCI and takes over its manager port.
+  With `Companion`, Mocha's chip-level USB wrapper (today `usb_ohci_wrapper.sv`) merges the OHCI's and `usb_ehci`'s AXI4 ports into one with the PULP `axi_mux` Mocha already vendors, which adds an ID bit to route responses back.
   The crossbar keeps the one USB manager port it has for the OHCI, which matters on the nearly full Genesys 2.
   Bandwidth is not a concern: a port belongs to one controller at a time, and the OHCI's full-speed traffic is at most about 1.5 Mbyte/s next to EHCI's 53.
   Two separate manager ports would also work, if the crossbar has a spare slot and the area allows; that is Mocha's choice and changes nothing here.
@@ -496,18 +503,19 @@ Mocha's DRAM is behind bridges and its read latency is not yet measured; the mea
 
 ### Device tree and drivers
 
-Linux, with the companion:
+Linux, with the root-port transaction translator:
 
 ```dts
 usb_ehci: usb@<base + 0x1000> {
     compatible = "generic-ehci";
     reg = <...>;          /* the block's base + 0x1000, length 0x1000 */
     interrupts = <...>;
-    companion = <&usb_ohci>;
+    has-transaction-translator;
 };
 ```
 
-With the root-port transaction translator, `has-transaction-translator;` in place of `companion`, and a kernel with `CONFIG_USB_EHCI_ROOT_HUB_TT`.
+The kernel must be built with `CONFIG_USB_EHCI_ROOT_HUB_TT`.
+With the companion, `companion = <&usb_ohci>;` in place of `has-transaction-translator;`.
 
 Bare metal: TinyUSB's EHCI host driver (`src/portable/ehci`) or CherryUSB's `port/ehci`, brought in the way Wren brings in TinyUSB for `usb_ohci`: a pinned external repository with small patches, a DIF, and OTTF tests (a CSR test, a smoke test and driver tests).
 
@@ -519,7 +527,7 @@ The plan for each file:
 
 | Imported file | Becomes | Changes beyond restyling |
 |---------------|---------|--------------------------|
-| `ulpi_link.v` | `usb_ehci_ulpi` (PHY adapter) | UTMI+ on its client side instead of the packet ports; serial mode for the companion; the TUSB1210's differences as parameters, with the USB3300 kept working |
+| `ulpi_link.v` | `usb_ehci_ulpi` (PHY adapter) | UTMI+ on its client side instead of the packet ports; full- and low-speed parallel modes; serial mode with `Companion`; the TUSB1210's differences as parameters, with the USB3300 kept working |
 | `utmi_host_link.v` | Reference for the link's UTMI+ side | Its USB3300 register emulation is not needed |
 | `usb_hs_chirp.v` | Port control's reset and chirp sequencer | Started by `PORTSC.PR`, timed in hardware rather than armed by software |
 | `usb_sof.v` | Frame timer | Frame number from `FRINDEX`; microframe budget for the scheduler |
@@ -560,7 +568,7 @@ Pavona's vendoring keeps third-party code with local patches, which suits code w
 None of that applies here:
 
 - **The changes are a rewrite, not a fix.**
-  Besides the restyle, `ulpi_link.v` gains a UTMI+ client side, serial mode for the companion and parameters for the TUSB1210's differences, and the transaction engine gains split transactions and `PING`.
+  Besides the restyle, `ulpi_link.v` gains a UTMI+ client side, full and low speed and parameters for the TUSB1210's differences, and the transaction engine gains split transactions and `PING`.
   A patch series that rewrites most lines cannot be reviewed as patches, and would need rebasing by hand at every re-vendor.
 - **There is no upstream to follow.**
   The hand-written Verilog has been frozen since 2026-11-03.
@@ -609,11 +617,12 @@ Each phase ends with something that works on the board.
 
 - **a. High-speed link and asynchronous schedule:** control and bulk transfers; a high-speed flash drive on a root port under Linux's `ehci-platform`.
   Measure throughput against the OHCI's 1 Mbyte/s.
-- **b. Companion handover:** full- and low-speed devices on a root port go to `usb_ohci`.
-- **c. Periodic schedule with interrupt QHs:** high-speed hubs (their status endpoint is interrupt).
-- **d. Split transactions:** full- and low-speed devices behind a high-speed hub; FSTNs.
-- **e. Isochronous:** iTDs and siTDs, for cameras and audio, one packet per microframe (no high-bandwidth endpoints).
-- **Root-port transaction translator:** replacing the stub, once split transactions work (they build most of what the translator needs; see [root_port_tt.md](root_port_tt.md)).
+- **b. Control and bulk at full and low speed:** split transactions on the asynchronous schedule, and the root-port transaction translator for them; a full-speed flash drive on a root port.
+- **c. Periodic schedule with interrupt QHs:** high-speed hubs (their status endpoint is interrupt), interrupt split transactions and the translator's interrupt side; a keyboard on a root port and behind a hub; FSTNs.
+- **d. Isochronous:** iTDs, siTDs and the translator's isochronous side, for cameras and audio, one packet per microframe (no high-bandwidth endpoints).
+- **e. Companion (optional):** port routing to `usb_ohci`, if a system needs it.
+
+The link layer supports full and low speed from the start, before phase a's board test, so that the translator needs no second change to it.
 
 The ULPI timing check on the Genesys 2 is done (see [PHY adapter](#phy-adapter)); repeat it on the restyled link before phase a.
 
@@ -621,14 +630,14 @@ The ULPI timing check on the Genesys 2 is done (see [PHY adapter](#phy-adapter))
 
 Measured for comparison, on the Genesys 2 (Kintex-7 XC7K325T, 203,800 LUTs) with Vivado 2026.1:
 
-- `usb_ohci` (the companion): about 2,100 LUTs.
+- `usb_ohci` (the companion, not needed with the root-port transaction translator): about 2,100 LUTs.
 - The Mocha system with the tag controller from its `timing-area` branch: 164,616 LUTs, leaving about 39,000.
 
 No estimate is given yet for `usb_ehci` itself; the first will come from synthesising the restyled link layer, and the schedule engine is expected to be the largest part.
 
 ## Open questions
 
-- The open questions of the root-port transaction translator are in [root_port_tt.md](root_port_tt.md#open-questions); they wait until the translator is designed.
+- The open questions of the root-port transaction translator are in [root_port_tt.md](root_port_tt.md#open-questions); they are settled before the link layer is changed.
 
 ## References
 

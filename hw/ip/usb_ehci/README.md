@@ -15,9 +15,9 @@ The [architecture](doc/architecture.md) describes how it is to be built.
 - Asynchronous schedule (control and bulk) and periodic schedule (interrupt and isochronous), walked in memory through a TL-UL host port, or an AXI4 manager port for systems with memory on AXI (Mocha).
 - Split transactions to full- and low-speed devices behind high-speed hubs.
 - 1 or 2 root-hub ports (parameter `NumPorts`; the registers have room for 8), each with port power control and overcurrent input, sharing one transaction engine.
-- Full- and low-speed devices on a root port handed to a companion OHCI controller (`usb_ohci`) by EHCI port routing (parameter `Companion`).
-- Optional integrated root-port transaction translator in place of the companion (parameter `RootPortTt`; a stub in this version).
-- UTMI+ Level 3 PHY interface per port, with a ULPI adapter for an external PHY; the PHY must have the full- and low-speed serial mode for the companion.
+- Full- and low-speed devices on a root port served by an integrated root-port transaction translator (parameter `RootPortTt`, on by default).
+- Optionally, those devices handed to a companion OHCI controller (`usb_ohci`) by EHCI port routing instead (parameter `Companion`).
+- UTMI+ Level 3 PHY interface per port, with a ULPI adapter for an external PHY; with `Companion`, the PHY must have the full- and low-speed serial mode.
 - A packet buffer of 1024-byte slots shared by the ports and both directions (parameter `NumSlots`, default 4).
 - No high-bandwidth isochronous or interrupt endpoints (one packet per microframe).
 - Software access to each port's PHY registers (`PHY_ACC_<n>`, after DWC3's `GUSB2PHYACC`, with one 8-bit address), for PHY tuning by firmware or Linux's ULPI bus; writes only to the scratch and vendor-specific registers.
@@ -33,8 +33,8 @@ The controller keeps USB time from the PHY's 60 MHz clock: it sends a start-of-f
 Each root-hub port detects device connection, runs the bus reset with the high-speed detection handshake, and supports suspend, resume and the USB 2.0 test modes.
 
 A full- or low-speed device on a root port does not talk high speed.
-EHCI hands such a port to a companion controller, and USB_EHCI does this with Pavona's OHCI host controller, switching the port's PHY into its full-speed serial mode for the companion.
-As a build option, an integrated transaction translator on the root port serves those devices without a companion, as many embedded EHCI controllers do.
+An integrated transaction translator on the root port serves those devices, as in many embedded EHCI controllers.
+As a build option, USB_EHCI instead hands such a port to a companion controller, as the EHCI specification describes: Pavona's OHCI host controller, with the port's PHY switched into its full-speed serial mode.
 
 ## Compatibility
 

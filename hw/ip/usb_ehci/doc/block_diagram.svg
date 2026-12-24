@@ -85,9 +85,9 @@
   <text x="740" y="422" class="s" text-anchor="middle">serial</text>
   <text x="740" y="437" class="s" text-anchor="middle">mode</text>
 
-  <rect x="485" y="462" width="200" height="56" rx="5" class="opt"/>
-  <text x="585" y="484" class="t h" text-anchor="middle">Root-port TT (stub)</text>
-  <text x="585" y="502" class="s" text-anchor="middle">RootPortTt option</text>
+  <rect x="485" y="462" width="200" height="56" rx="5" class="usb"/>
+  <text x="585" y="484" class="t h" text-anchor="middle">Root-port TT</text>
+  <text x="585" y="502" class="s" text-anchor="middle">RootPortTt, on by default</text>
 
   <!-- external -->
   <rect x="20" y="96" width="110" height="46" rx="5" class="ext"/>

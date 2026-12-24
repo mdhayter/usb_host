@@ -139,23 +139,22 @@ Bits for ports above NumPorts read 0.
 The block's build configuration, for software: the parameters, which the top or the chip level sets per instance.
 - Offset: `0x14`
 - Reset default: `0x0`
-- Reset mask: `0xf7f`
+- Reset mask: `0xf3f`
 
 ### Fields
 
 ```wavejson
-{"reg": [{"name": "num_ports", "bits": 4, "attr": ["ro"], "rotate": -90}, {"name": "companion", "bits": 1, "attr": ["ro"], "rotate": -90}, {"name": "root_port_tt", "bits": 1, "attr": ["ro"], "rotate": -90}, {"name": "root_port_tt_stub", "bits": 1, "attr": ["ro"], "rotate": -90}, {"bits": 1}, {"name": "num_slots", "bits": 4, "attr": ["ro"], "rotate": -90}, {"bits": 20}], "config": {"lanes": 1, "fontsize": 10, "vspace": 190}}
+{"reg": [{"name": "num_ports", "bits": 4, "attr": ["ro"], "rotate": -90}, {"name": "companion", "bits": 1, "attr": ["ro"], "rotate": -90}, {"name": "root_port_tt", "bits": 1, "attr": ["ro"], "rotate": -90}, {"bits": 2}, {"name": "num_slots", "bits": 4, "attr": ["ro"], "rotate": -90}, {"bits": 20}], "config": {"lanes": 1, "fontsize": 10, "vspace": 140}}
 ```
 
-|  Bits  |  Type  |  Reset  | Name              | Description                                                                                                    |
-|:------:|:------:|:-------:|:------------------|:---------------------------------------------------------------------------------------------------------------|
-| 31:12  |        |         |                   | Reserved                                                                                                       |
-|  11:8  |   ro   |    x    | num_slots         | NumSlots: the 1024-byte packet buffer slots.                                                                   |
-|   7    |        |         |                   | Reserved                                                                                                       |
-|   6    |   ro   |    x    | root_port_tt_stub | The root-port transaction translator is the stub: every split transaction to it ends with a transaction error. |
-|   5    |   ro   |    x    | root_port_tt      | RootPortTt: the integrated root-port transaction translator is built.                                          |
-|   4    |   ro   |    x    | companion         | Companion: the companion port interface is built.                                                              |
-|  3:0   |   ro   |    x    | num_ports         | NumPorts: the root-hub ports (as HCSPARAMS.N_PORTS).                                                           |
+|  Bits  |  Type  |  Reset  | Name         | Description                                                           |
+|:------:|:------:|:-------:|:-------------|:----------------------------------------------------------------------|
+| 31:12  |        |         |              | Reserved                                                              |
+|  11:8  |   ro   |    x    | num_slots    | NumSlots: the 1024-byte packet buffer slots.                          |
+|  7:6   |        |         |              | Reserved                                                              |
+|   5    |   ro   |    x    | root_port_tt | RootPortTt: the integrated root-port transaction translator is built. |
+|   4    |   ro   |    x    | companion    | Companion: the companion port interface is built.                     |
+|  3:0   |   ro   |    x    | num_ports    | NumPorts: the root-hub ports (as HCSPARAMS.N_PORTS).                  |
 
 ## DMA_ERR_ADDR
 The address of the first DMA access that received an error response since USBSTS.HSE was last cleared.

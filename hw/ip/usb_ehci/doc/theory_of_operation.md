@@ -68,13 +68,16 @@ Each root-hub port is controlled through its `PORTSC` register.
   While the port is not enabled, `PORTSC.LS` shows the line state, so that software can recognise a low-speed device.
 - **Reset:** software sets `PORTSC.PR` and clears it after at least 10 ms.
   During the reset, a high-speed device signals its speed with a chirp and the controller answers with its own chirp sequence.
-  After the reset, `PORTSC.PED` is 1 if the device is high speed.
-  Otherwise the port is disabled, and software hands it to the companion by setting `PORTSC.PO`.
+  After the reset, `PORTSC.PED` is 1 and, with `RootPortTt`, `PORTSC.PSPD` gives the device's speed.
+  With `Companion`, `PORTSC.PED` is 1 only if the device is high speed; otherwise the port is disabled, and software hands it to the companion by setting `PORTSC.PO`.
 - **Suspend and resume:** `PORTSC.SUSPEND` suspends the port; `PORTSC.FPR` drives resume, and a device's remote wake sets it and `USBSTS.PCD`.
 - **Overcurrent:** the `usb_overcurrent` input sets `PORTSC.OCA` and `PORTSC.OCC`, and turns the port's power off.
 - **Test modes:** `PORTSC.PTC` selects the USB 2.0 test modes for electrical compliance testing.
 
-### Port routing and the companion
+### Full- and low-speed devices on a root port
+
+With `RootPortTt`, the default, there is no companion, and full- and low-speed devices on a root port are reached by split transactions to the root hub.
+See [root_port_tt.md](root_port_tt.md).
 
 With `Companion`, each port belongs either to this controller or to the companion OHCI controller.
 
@@ -85,9 +88,6 @@ With `Companion`, each port belongs either to this controller or to the companio
 
 While the companion owns a port, its full- and low-speed signals (`companion_tx_d`, `companion_tx_se0`, `companion_tx_oe`) drive the port's PHY in its full-speed serial mode, the received line state goes back to it (`companion_rx_dp`, `companion_rx_dn`, and the differential receiver on `companion_rx_d`), its power switch (`companion_power`) drives the port's power, and the port's overcurrent goes to it (`companion_overcurrent`).
 `STATUS.COMPANION` shows which ports the companion owns.
-
-With `RootPortTt`, there is no companion, and full- and low-speed devices on a root port are reached by split transactions to the root hub.
-See [root_port_tt.md](root_port_tt.md).
 
 ### DMA
 

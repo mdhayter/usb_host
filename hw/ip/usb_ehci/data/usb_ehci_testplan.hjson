@@ -32,6 +32,7 @@
             - Attach and detach high-, full- and low-speed device models, with and without port power.
             - Check PORTSC.CCS, CSC, LS, PED and PEDC and USBSTS.PCD for each.
             - Reset a high-speed device: check the timing of the host chirp sequence against the device's chirp (USB 2.0 section 7.1.7.5) and that the port ends enabled at high speed.
+            - Reset a full- and a low-speed device with RootPortTt: no chirp, the port ends enabled, and PORTSC.PSPD gives the speed.
             - Reset a full-speed device with a companion: no chirp, the port ends disabled, and software hands it over with PORTSC.PO.
             '''
       stage: V2
@@ -194,12 +195,33 @@
       tests: ["usb_ehci_cdc"]
     }
     {
-      name: root_port_tt_stub
+      name: root_port_tt_registers
       desc: '''
-            - With RootPortTt (the stub), attach full- and low-speed devices to a root port: check PORTSC.PSPD, that USBMODE.CM reads back the value written, that the port is not handed over, and that every split transaction to the root port ends with a transaction error.
+            - With RootPortTt, attach high-, full- and low-speed devices to a root port: check PORTSC.PSPD, that PORTSC.PO stays 0, and that HCSPARAMS.N_CC and N_PCC are 0.
+            - Check that USBMODE.CM reads back the value written.
+            - Without RootPortTt, check that PORTSC.PSPD and USBMODE read 0.
             '''
       stage: V2
-      tests: ["usb_ehci_root_tt_stub"]
+      tests: ["usb_ehci_root_tt_regs"]
+    }
+    {
+      name: root_port_tt_transfers
+      desc: '''
+            - With RootPortTt, full- and low-speed device models on a root port: control, bulk, interrupt and isochronous transfers by split transactions to hub address 0.
+            - Check that no split token goes out on the root port, and that the port carries full-speed SOFs or low-speed keep-alives every 1 ms.
+            - Complete-splits before the transaction has finished (NYET), and start-splits while the buffers are full (NAK).
+            '''
+      stage: V2
+      tests: ["usb_ehci_root_tt"]
+    }
+    {
+      name: root_port_tt_errors
+      desc: '''
+            - With RootPortTt, make the device time out, send a bad CRC, babble and STALL: check the complete-split's result, and that the next transfer to the endpoint works without a Clear-TT-Buffer request.
+            - Disconnect the device and reset the controller with transactions buffered: check that nothing of them is left for the next device.
+            '''
+      stage: V2
+      tests: ["usb_ehci_root_tt_errors"]
     }
   ]
   covergroups: [
