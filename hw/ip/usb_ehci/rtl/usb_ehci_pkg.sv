@@ -43,6 +43,16 @@ package usb_ehci_pkg;
   // LineState of an RX CMD (ULPI 1.1).
   parameter logic [1:0] LineStateK = 2'b10;
 
+  // RxEvent of an RX CMD, its bits 5:4, when the PHY reports a receive error (ULPI 1.1). Bit 4
+  // alone is RxActive.
+  parameter logic [1:0] RxEventError = 2'b11;
+
+  // ULPI's transmit commands (ULPI 1.1) for nothing to do, and the top bits of those that write and
+  // read a PHY register, whose address follows.
+  parameter logic [7:0] TxCmdNoop     = 8'h00;
+  parameter logic [1:0] TxCmdRegWrite = 2'b10;
+  parameter logic [1:0] TxCmdRegRead  = 2'b11;
+
   // ULPI's transmit command that starts a packet without identifier, for a chirp (ULPI 1.1).
   parameter logic [7:0] TxCmdNoPid = 8'h40;
 

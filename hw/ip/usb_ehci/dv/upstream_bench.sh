@@ -79,8 +79,10 @@ simulate() {
     cat build.log
     return 1
   }
-  vvp -n bench.vvp +log=bench.log > run.log 2>&1 || {
+  # It takes about 15 seconds. The limit is for a simulation that never ends.
+  timeout 300 vvp -n bench.vvp +log=bench.log > run.log 2>&1 || {
     tail -20 run.log
+    echo "the simulation failed or took more than 300 seconds"
     return 1
   }
   if grep "ASSERT FAILED" run.log; then

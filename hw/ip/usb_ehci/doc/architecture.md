@@ -530,7 +530,7 @@ The plan for each file:
 
 | Imported file | Becomes | Changes beyond restyling |
 |---------------|---------|--------------------------|
-| `ulpi_link.v` | `usb_ehci_ulpi` (PHY adapter) | UTMI+ on its client side instead of the packet ports; full- and low-speed parallel modes; serial mode with `Companion`; the TUSB1210's differences as parameters, with the USB3300 kept working |
+| `ulpi_link.v` | `usb_ehci_ulpi` (rewritten; to be the PHY adapter) | UTMI+ on its client side instead of the packet ports; full- and low-speed parallel modes; serial mode with `Companion`; the TUSB1210's differences as parameters, with the USB3300 kept working |
 | `utmi_host_link.v` | Reference for the link's UTMI+ side | Its USB3300 register emulation is not needed |
 | `usb_hs_chirp.v` | `usb_ehci_chirp` (rewritten), then port control's reset and chirp sequencer | Started by `PORTSC.PR`, timed in hardware rather than armed by software |
 | `usb_sof.v` | `usb_ehci_frame_timer` (rewritten) | Frame number from `FRINDEX`; microframe budget for the scheduler |
@@ -589,7 +589,7 @@ None of that applies here:
 The import has three steps, each a separate, reviewable change:
 
 1. **Import verbatim** with `util/vendor.py`, with SPDX headers added by a patch (done).
-2. **Rewrite** the files used as new files in `hw/ip/usb_ehci/rtl`, in Pavona's Verilog style, without changing behaviour:
+2. **Rewrite** the files used as new files in `hw/ip/usb_ehci/rtl`, in Pavona's Verilog style, without changing behaviour (done):
    - `_i` and `_o` suffixes on every port;
    - `clk_i` and an active-low asynchronous `rst_ni` in place of the active-high synchronous `rst`, with `always_ff` and `always_comb`;
    - SystemVerilog types, and a package for the PID and TXCMD constants;
