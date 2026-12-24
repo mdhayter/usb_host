@@ -9,6 +9,7 @@ filesets:
     depend:
       - lowrisc:ip:usb_ehci_pkg
     files:
+      - rtl/usb_ehci_frame_timer.sv
       - rtl/usb_ehci_tx_arb.sv
     file_type: systemVerilogSource
 

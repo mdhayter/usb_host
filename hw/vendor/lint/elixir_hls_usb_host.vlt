@@ -7,3 +7,5 @@
 `verilator_config
 
 lint_off -file "*/elixir_hls_usb_host/rtl/*"
+// The tests in hw/ip/usb_ehci/dv write registers that the imported reset leaves as they are.
+lint_off -rule MULTIDRIVEN -file "*/elixir_hls_usb_host/rtl/*"

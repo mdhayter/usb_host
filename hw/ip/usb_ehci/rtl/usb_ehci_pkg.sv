@@ -40,4 +40,23 @@ package usb_ehci_pkg;
     return data[7:4] == ~data[3:0];
   endfunction
 
+  // ULPI's transmit command that starts a packet with this identifier (ULPI 1.1).
+  function automatic logic [7:0] txcmd_packet(pid_e pid);
+    return {4'b0100, pid};
+  endfunction
+
+  // CRC5 of a token's 11 bits (address and endpoint, or frame number), as sent in bits 7:3 of the
+  // token's last byte: x^5 + x^2 + 1, least significant bit first, from all ones, inverted (USB 2.0
+  // section 8.3.5.1).
+  function automatic logic [4:0] crc5_token(logic [10:0] data);
+    logic [4:0] crc;
+    logic       feedback;
+    crc = 5'b11111;
+    for (int i = 0; i < 11; i++) begin
+      feedback = crc[4] ^ data[i];
+      crc = {crc[3:0], 1'b0} ^ (feedback ? 5'b00101 : 5'b00000);
+    end
+    return ~{crc[0], crc[1], crc[2], crc[3], crc[4]};
+  endfunction
+
 endpackage

@@ -533,7 +533,7 @@ The plan for each file:
 | `ulpi_link.v` | `usb_ehci_ulpi` (PHY adapter) | UTMI+ on its client side instead of the packet ports; full- and low-speed parallel modes; serial mode with `Companion`; the TUSB1210's differences as parameters, with the USB3300 kept working |
 | `utmi_host_link.v` | Reference for the link's UTMI+ side | Its USB3300 register emulation is not needed |
 | `usb_hs_chirp.v` | Port control's reset and chirp sequencer | Started by `PORTSC.PR`, timed in hardware rather than armed by software |
-| `usb_sof.v` | Frame timer | Frame number from `FRINDEX`; microframe budget for the scheduler |
+| `usb_sof.v` | `usb_ehci_frame_timer` (rewritten) | Frame number from `FRINDEX`; microframe budget for the scheduler |
 | `usb_xact.v` | Transaction engine | Requests from the scheduler FIFO, data from the packet buffer slots, no fixed guard window |
 | `usb_tx_mux.v` | `usb_ehci_tx_arb` (transmit arbiter; rewritten) | None |
 | `usb_xact_arb.v`, `usb_bufs.v`, `usb_bulk_in.v` | Not used | Reference only |
@@ -593,6 +593,7 @@ The import has three steps, each a separate, reviewable change:
    - `_i` and `_o` suffixes on every port;
    - `clk_i` and an active-low asynchronous `rst_ni` in place of the active-high synchronous `rst`, with `always_ff` and `always_comb`;
    - SystemVerilog types, and a package for the PID and TXCMD constants;
+   - every register reset, where the imported files leave some at their last values;
    - the comments kept, since they carry measured findings (USB3300 timing, the chirp K filter, CRC details);
    - the header above.
 3. **Change behaviour** as in the table above, with the controller's own tests.
