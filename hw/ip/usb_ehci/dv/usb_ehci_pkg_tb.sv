@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Unit test of usb_ehci_pkg (run.sh): pid_byte() against the bytes the USB 2.0 packets start with,
-// pid_byte_ok() for all 256 bytes, txcmd_packet(), and crc5_token() for every token. Prints PASS or
-// FAIL.
+// pid_byte_ok() for all 256 bytes, txcmd_packet(), crc5_token() and crc5_split() for every token,
+// and crc16_byte() on random packets. Prints PASS or FAIL.
 
 module usb_ehci_pkg_tb;
   import usb_ehci_pkg::*;
@@ -20,16 +20,42 @@ module usb_ehci_pkg_tb;
 
   // The receiver's side: over a good token with its CRC5, bit 0 first, the remainder of the
   // division by x^5 + x^2 + 1 is 01100 (USB 2.0 section 8.3.5.1).
-  task automatic check_crc5_residual(logic [15:0] token);
+  task automatic check_crc5_residual(logic [23:0] token, int unsigned bits);
     logic [5:0] remainder;
     remainder = 6'b011111;
-    for (int i = 0; i < 16; i++) begin
+    for (int unsigned i = 0; i < bits; i++) begin
       remainder = {remainder[4:0], 1'b0};
       remainder[5] ^= token[i];
       if (remainder[5]) remainder ^= 6'b100101;
     end
     if (remainder[4:0] != 5'b01100) begin
-      $display("ERROR: token 0x%04x leaves 0b%05b", token, remainder[4:0]);
+      $display("ERROR: token 0x%06x leaves 0b%05b", token, remainder[4:0]);
+      errors++;
+    end
+  endtask
+
+  // The same for CRC16: x^16 + x^15 + x^2 + 1, which leaves 1000000000001101 (section 8.3.5.2).
+  task automatic check_crc16_residual(int unsigned len);
+    logic [15:0] crc;
+    logic [16:0] remainder;
+    logic [7:0]  data;
+    crc       = '1;
+    remainder = 17'h0ffff;
+    for (int unsigned i = 0; i < len + 2; i++) begin
+      if (i < len) begin
+        data = 8'($urandom);
+        crc  = crc16_byte(crc, data);
+      end else begin
+        data = (i == len) ? ~crc[7:0] : ~crc[15:8];
+      end
+      for (int j = 0; j < 8; j++) begin
+        remainder = {remainder[15:0], 1'b0};
+        remainder[16] ^= data[j];
+        if (remainder[16]) remainder ^= 17'h18005;
+      end
+    end
+    if (remainder[15:0] != 16'b1000_0000_0000_1101) begin
+      $display("ERROR: %0d bytes leave 0x%04x", len, remainder[15:0]);
       errors++;
     end
   endtask
@@ -81,7 +107,14 @@ module usb_ehci_pkg_tb;
       errors++;
     end
     for (int unsigned i = 0; i < 2048; i++) begin
-      check_crc5_residual({crc5_token(11'(i)), 11'(i)});
+      check_crc5_residual(24'({crc5_token(11'(i)), 11'(i)}), 16);
+    end
+    for (int unsigned i = 0; i < 1 << 19; i++) begin
+      check_crc5_residual({crc5_split(19'(i)), 19'(i)}, 24);
+    end
+
+    for (int unsigned i = 0; i < 1000; i++) begin
+      check_crc16_residual($urandom_range(64));
     end
 
     if (errors == 0) $display("PASS usb_ehci_pkg_tb");

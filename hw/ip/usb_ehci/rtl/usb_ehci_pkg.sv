@@ -65,4 +65,61 @@ package usb_ehci_pkg;
     return ~{crc[0], crc[1], crc[2], crc[3], crc[4]};
   endfunction
 
+  // CRC5 of a SPLIT token's 19 bits, as sent in bits 7:3 of its last byte. As crc5_token().
+  function automatic logic [4:0] crc5_split(logic [18:0] data);
+    logic [4:0] crc;
+    logic       feedback;
+    crc = 5'b11111;
+    for (int i = 0; i < 19; i++) begin
+      feedback = crc[4] ^ data[i];
+      crc = {crc[3:0], 1'b0} ^ (feedback ? 5'b00101 : 5'b00000);
+    end
+    return ~{crc[0], crc[1], crc[2], crc[3], crc[4]};
+  endfunction
+
+  // CRC16 of a data packet, one byte further: x^16 + x^15 + x^2 + 1, reflected. It starts from all
+  // ones, and is sent inverted, low byte first (USB 2.0 section 8.3.5.2).
+  function automatic logic [15:0] crc16_byte(logic [15:0] crc, logic [7:0] data);
+    logic [15:0] next;
+    next = crc ^ {8'h00, data};
+    for (int i = 0; i < 8; i++) begin
+      next = {1'b0, next[15:1]} ^ (next[0] ? 16'ha001 : 16'h0000);
+    end
+    return next;
+  endfunction
+
+  // What crc16_byte() leaves after a payload and its CRC16, if they are right.
+  parameter logic [15:0] Crc16Residual = 16'hb001;
+
+  // Kinds of transaction
+  typedef enum logic [1:0] {
+    XactSetup = 2'd0,
+    XactOut   = 2'd1,
+    XactIn    = 2'd2,
+    XactPing  = 2'd3
+  } xact_kind_e;
+
+  // The SPLIT token that goes before a transaction (USB 2.0 section 8.4.2.2)
+  typedef struct packed {
+    logic       no_handshake;  // start-split of an isochronous OUT
+    logic [1:0] ep_type;
+    logic       e;
+    logic       s;
+    logic [6:0] port;
+    logic [6:0] hub_addr;
+    logic [1:0] reserved;
+    logic       complete;      // complete-split, not start-split
+    logic       en;            // without this, no SPLIT token
+  } xact_split_t;
+
+  // What went wrong in a transaction
+  typedef struct packed {
+    logic pid_err;   // the identifier fails its check, or a handshake is not one byte
+    logic overflow;  // more than 512 bytes
+    logic rx_err;    // the PHY reported an error
+    logic crc_err;   // the CRC16 is wrong, or the packet too short to have one
+    logic aborted;   // the PHY took the bus while we sent
+    logic timeout;   // no answer
+  } xact_flags_t;
+
 endpackage
