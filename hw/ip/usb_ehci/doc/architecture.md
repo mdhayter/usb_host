@@ -4,7 +4,7 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is at the planning stage: no RTL has been written beyond the imported link layer described in [the starting point](#starting-point-the-imported-link-layer).
+The block is at the planning stage: the RTL is the imported link layer described in [the starting point](#starting-point-the-imported-link-layer) and the start of the package `usb_ehci_pkg`.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
 ## Goals

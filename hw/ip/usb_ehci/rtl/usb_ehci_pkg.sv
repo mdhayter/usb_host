@@ -1,0 +1,43 @@
+// Copyright Mark Hayter.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Types and constants of usb_ehci.
+
+package usb_ehci_pkg;
+
+  // Packet identifiers (USB 2.0 table 8-1).
+  typedef enum logic [3:0] {
+    // Token
+    PidOut      = 4'b0001,
+    PidIn       = 4'b1001,
+    PidSof      = 4'b0101,
+    PidSetup    = 4'b1101,
+    // Data
+    PidData0    = 4'b0011,
+    PidData1    = 4'b1011,
+    PidData2    = 4'b0111,
+    PidMData    = 4'b1111,
+    // Handshake
+    PidAck      = 4'b0010,
+    PidNak      = 4'b1010,
+    PidStall    = 4'b1110,
+    PidNyet     = 4'b0110,
+    // Special
+    PidPreErr   = 4'b1100,  // PRE as a token at full speed, ERR as a handshake at high speed
+    PidSplit    = 4'b1000,
+    PidPing     = 4'b0100,
+    PidReserved = 4'b0000
+  } pid_e;
+
+  // The first byte of a packet: the identifier, and its complement as a check.
+  function automatic logic [7:0] pid_byte(pid_e pid);
+    return {~pid, pid};
+  endfunction
+
+  // Whether a packet's first byte passes the check.
+  function automatic logic pid_byte_ok(logic [7:0] data);
+    return data[7:4] == ~data[3:0];
+  endfunction
+
+endpackage
