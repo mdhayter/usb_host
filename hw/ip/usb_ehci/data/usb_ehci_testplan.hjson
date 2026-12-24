@@ -208,8 +208,10 @@
       name: root_port_tt_transfers
       desc: '''
             - With RootPortTt, full- and low-speed device models on a root port: control, bulk, interrupt and isochronous transfers by split transactions to hub address 0.
+            - A full-speed hub model on the root port, with full- and low-speed devices behind it: check the preamble before low-speed packets, and transfers with hub address 0 and with the hub's own address.
             - Check that no split token goes out on the root port, and that the port carries full-speed SOFs or low-speed keep-alives every 1 ms.
             - Complete-splits before the transaction has finished (NYET), and start-splits while the buffers are full (NAK).
+            - Periodic pipeline: 16 start-splits in one microframe, IN data split over microframes, and transactions dropped or aborted when they run late.
             '''
       stage: V2
       tests: ["usb_ehci_root_tt"]
@@ -217,7 +219,8 @@
     {
       name: root_port_tt_errors
       desc: '''
-            - With RootPortTt, make the device time out, send a bad CRC, babble and STALL: check the complete-split's result, and that the next transfer to the endpoint works without a Clear-TT-Buffer request.
+            - With RootPortTt, make the device time out, send a bad CRC, babble and STALL: check the three attempts and then STALL for control and bulk, ERR for periodic transfers, and that the next transfer to the endpoint works without a Clear-TT-Buffer request.
+            - Abandon a transaction between its start- and complete-split: check that its buffer is free again.
             - Disconnect the device and reset the controller with transactions buffered: check that nothing of them is left for the next device.
             '''
       stage: V2

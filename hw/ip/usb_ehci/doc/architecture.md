@@ -59,7 +59,7 @@ flowchart TD
   sched --> xsched
   xsched --> xact
   xsched --> tt
-  tt -->|"directly or through the transaction engine: open"| link
+  tt --> xact
   dma <--> buf
   xact <--> buf
   regs --> port
@@ -321,7 +321,10 @@ It runs whenever the controller runs, so `FRINDEX` advances only then, as EHCI r
 On a port with a full-speed device it sends a full-speed SOF once per frame, and with a low-speed device the keep-alive (an EOP), in place of the microframe SOFs.
 
 The first version supports one or two ports (`NumPorts`); the registers have room for eight (`MaxPorts`), so more ports need no change to the register map.
-With two ports, each has its own link, PHY interface and frame timer phase, and they share one transaction engine and one packet buffer: the engine runs on one port at a time, so the ports take turns within each microframe.
+With two ports, each has its own link, PHY interface and frame timer phase, and they share one transaction engine and one packet buffer.
+EHCI's descriptors do not say which port a device is on, so each transaction goes out on every enabled high-speed port at the same time (EHCI section 1.2.3), and the device addressed answers on its own port.
+The ports therefore share the bandwidth of one bus.
+The root-port transaction translator then has a second instance of the transaction engine (see [root_port_tt.md](root_port_tt.md#transaction-engine-and-link)).
 
 ## Port control and routing
 
@@ -637,7 +640,8 @@ No estimate is given yet for `usb_ehci` itself; the first will come from synthes
 
 ## Open questions
 
-- The open questions of the root-port transaction translator are in [root_port_tt.md](root_port_tt.md#open-questions); they are settled before the link layer is changed.
+- With two ports, how the first port's link and the second port's, in its own PHY clock, send the same packet together; to be settled with the second port.
+- The open questions of the root-port transaction translator are in [root_port_tt.md](root_port_tt.md#open-questions).
 
 ## References
 

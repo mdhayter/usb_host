@@ -60,7 +60,19 @@ From the Linux sources (`drivers/usb/host/ehci-*.c`, `drivers/usb/core/hcd.c`):
 - Linux does not send Clear-TT-Buffer to a root-hub TT after an error (a comment in `ehci-q.c` notes that ARC-derived controllers do not clear their TT buffer that way).
   The translator must therefore drop the buffered state of an endpoint by itself when a transaction to it ends in an error.
 
-TinyUSB's EHCI driver is mostly used on NXP i.MX RT parts, which have this TT; whether it handles a root-port full- or low-speed device through it is to be checked.
+## How TinyUSB uses it
+
+From TinyUSB's EHCI driver (`src/portable/ehci/ehci.c` at 2d09fd9), which is mostly used on NXP parts that have this TT:
+
+- **Speed:** `hcd_port_speed_get()` reads bits 27:26 of `PORTSC`, which are `PSPD`, on every controller.
+  The driver therefore needs a controller with these bits, even for a high-speed device.
+- **Control and bulk:** the queue head has the device's speed and the address and port of the hub it is on, both 0 for a device on the root port.
+- **Interrupt:** every full- and low-speed queue head has S-mask 0x01 and C-mask 0x1C, with no bandwidth budget.
+  All the start-splits of a frame arrive in microframe 0.
+- **Behind a full-speed hub:** the queue head has that hub's own address and port, not 0, although the hub has no translator.
+  The translator must accept this (see [which transactions it takes](#which-transactions-it-takes)).
+- **Isochronous:** only built for ChipIdea controllers, and there with both masks 0 on a full-speed root port, which is not EHCI's rule.
+  It is not supported here; Linux's siTDs, which follow the rule, are.
 
 ## Speed of the device
 
@@ -71,41 +83,127 @@ It reports the speed in `PORTSC.PSPD`, sets the port's `XcvrSelect` and `TermSel
 
 ### What it does
 
-When the schedule engine meets a split transaction for the root hub, the transaction does not go on the wire as `SSPLIT` and `CSPLIT` tokens.
-It goes to the translator of that port:
+A split transaction for the translator does not go on the wire as `SSPLIT` and `CSPLIT` tokens:
 
-- **Start-split:** the translator takes the transaction (and for OUT and SETUP, its data), and answers as a hub's TT would: ACK if it has room, NAK if not (USB 2.0 sections 11.17 and 11.20).
-  For periodic transactions there is no handshake, as with a hub.
+- **Start-split:** the translator takes the transaction (and for OUT and SETUP, its data), and answers as a hub's TT would: for control and bulk, ACK if it has a free buffer and NAK if not.
+  Periodic start-splits have no handshake, as with a hub.
 - **On the port:** the translator runs the full- or low-speed transaction on the root port at that speed, with the device's handshake or data.
-- **Complete-split:** the translator answers from its buffered result: the data and the handshake when the transaction has finished, NYET while it is still running, and ERR if it failed (USB 2.0 sections 11.17 to 11.21).
+- **Complete-split:** the translator answers from its buffered result: the data or handshake when the transaction has finished, NYET while it has not, and STALL or ERR if it failed (see [errors](#errors); USB 2.0 sections 11.17 to 11.21).
 
-Because the transaction never leaves the controller as a split, the translator can answer the schedule engine directly rather than through the transaction engine and the link, which makes it simpler than a hub's TT seen from the wire.
+The schedule engine sees the same results as from an external hub, so EHCI's split transaction state machines (EHCI section 4.12) do not change.
 
-### Why it is smaller than a hub's TT
+### Which transactions it takes
 
-- **One port and one device:** a root port has exactly one device and no hub between them, so there is no downstream hub port selection, no PRE packet for low speed behind a full-speed hub, and only one device's endpoints to track.
-- **Buffers:** for non-periodic transactions, at least two buffers, as USB 2.0 section 11.17.1 requires of a hub's TT, each up to 64 bytes (the full-speed bulk and control maximum).
-  For periodic transactions, the buffering USB 2.0 section 11.18 describes for one microframe pipeline, up to 1023 bytes for a full-speed isochronous packet.
-- **Scheduling:** Linux already budgets the TT's frames (`tt_available()` and the rest of the TT budget code), so the translator needs no scheduler beyond the order USB 2.0 section 11.18 gives for periodic transactions.
+- **One port:** the port's speed decides.
+  With a full- or low-speed device on the port, every transaction goes to the translator, whatever hub address its descriptor has; there is no high-speed device it could be for.
+  With a high-speed device, every transaction goes on the wire.
+- **Two ports:** a split transaction with hub address 0 goes to the translator, for the root port in its port number field; everything else goes on the wire.
+  A driver that gives a full-speed hub's own address (TinyUSB) does not work with a full-speed hub on a two-port controller; Linux does.
 
-### Full and low speed on the wire
+The hub address alone would be enough for Linux, but not for TinyUSB with a full-speed hub on the root port.
 
-The translator drives the port through the same UTMI+ interface in its full- and low-speed parallel modes (`XcvrSelect` and `TermSelect` for full or low speed, `OpMode` normal), not the serial mode the companion uses.
-On a ULPI PHY, the adapter sets the PHY's Function Control register to match.
-On that port it sends a full-speed SOF every 1 ms, or the low-speed keep-alive (an EOP every 1 ms), in place of high-speed microframe SOFs.
-The transaction engine's packet layer (PIDs, CRC, handshakes) does not depend on speed; its turnaround timeout and inter-packet delays do, and are set by the port's speed.
+### Hubs on the root port
 
-### State and errors
+A full-speed hub can be plugged into the root port, so the translator can have many devices to serve, not one.
+A low-speed device behind that hub needs a preamble at full speed before each low-speed packet (USB 2.0 section 8.6.5).
+UTMI+ and ULPI have a transceiver setting for this (`XcvrSelect` = 3, low-speed packets on a full-speed bus), in which the PHY sends the preamble.
+The endpoint speed in the queue head (`EPS`) against the port's speed tells the translator when to use it, per transaction.
+ULPI needs a Function Control write before and after each such transaction, which costs time but only for these devices.
+How the TUSB1210 behaves in this setting is to be checked when the adapter is built.
 
-- The translator keeps the state of each buffered transaction (endpoint, direction, type, data toggle as the device last acknowledged it, result).
-- An error (timeout, CRC error, babble, STALL) is reported on the complete-split as ERR or STALL, and the buffered state of that endpoint is dropped, since Linux will not send Clear-TT-Buffer.
-- A disconnect on the port drops all buffered state and is reported in `PORTSC` as for any port.
+### Transaction engine and link
+
+The translator runs its transactions through the same request and result interface that the microframe scheduler uses, so what is behind that interface can differ:
+
+- **One port:** the controller's own transaction engine and link, at the port's speed.
+  They are free: with a full- or low-speed device on the only port, there is no high-speed traffic.
+- **Two ports:** a second instance of the same transaction engine, for the translator.
+  A 1023-byte full-speed isochronous packet can take 0.8 ms and an 8-byte low-speed one about 0.1 ms; on a shared engine they would stop the high-speed port, for more than six microframes in the first case.
+  One translator serves both ports, one transaction at a time, because Linux budgets the root hub as a single TT.
+
+So the transaction engine takes the speed as an input, and is not tied to one port.
+Alternatives considered:
+
+- **An engine of its own in every build** costs its logic in a one-port controller, where it would never run at the same time as the main one.
+- **One shared engine in every build** fails with two ports, as above.
+
+The speed changes these things in the engine and link:
+
+| | High speed | Full speed | Low speed |
+|---|---|---|---|
+| Response timeout (USB 2.0 sections 7.1.18 and 7.1.19) | 736 to 816 bit times | 16 to 18 bit times: up to 90 cycles of `clk_usb_i` | 16 to 18 bit times: up to 720 cycles |
+| Start of frame | SOF every 125 us | SOF every 1 ms | Keep-alive (EOP) every 1 ms |
+| PING, NYET | Yes | No | No |
+| Largest packet | 1024 bytes | 1023 bytes | 8 bytes |
+
+The PHY's own delays are added to the timeouts.
+The packet layer (PIDs, CRC5, CRC16) is the same at every speed.
+UTMI+ and ULPI pace the bytes at full and low speed with the same handshake as at high speed, in the parallel modes; the serial mode is not used.
+
+### Order on the port
+
+The translator uses USB 2.0's order (section 11.14.2.3): the next pending periodic transaction first, and a control or bulk one if there is none and it fits in what is left of the 1 ms frame.
+
+- **Think time:** the next transaction must start within 8 full-speed bit times (40 cycles of `clk_usb_i`), the value Linux assumes for the root hub when it budgets the frame.
+- **Frame start:** the full-speed SOF goes out at microframe 0, from the same frame timer as `FRINDEX`.
+- **Suspend:** SOFs and keep-alives stop when the port is suspended.
+
+### The periodic pipeline
+
+Periodic transactions follow the microframe pipeline of USB 2.0 section 11.18:
+
+- A start-split received in microframe X becomes pending at the start of X+1, and is dropped at the start of X+4 if it has not run.
+  An interrupt transaction still running then is aborted.
+- Results are collected by the microframe they finish in, and answer the complete-splits of the next one.
+  An IN packet still arriving at the end of a microframe is returned in part, without its last two bytes, which may be the CRC (`MDATA`).
+- Any periodic transaction still running at the end of the frame is aborted.
+- Isochronous OUT data comes in pieces of up to 188 bytes, one per microframe, while the packet is already on the wire.
+
+Being inside the controller removes some of a hub's work: a split is never lost or corrupted on the way, so there are no retried start- or complete-splits to recognise and no search against a deadline.
+A complete-split can still find no entry, and is then answered with NYET.
+
+### Buffers
+
+The buffers are those USB 2.0 section 11.19 gives for a hub's TT:
+
+| Buffer | Data | State |
+|---|---|---|
+| Periodic start-splits (4 microframes of 16) | 752 bytes | 64 entries of 4 bytes |
+| Periodic results (2 microframes of 16) | 376 bytes | 32 entries of 4 bytes |
+| Control and bulk (2 transactions) | 128 bytes | 2 entries of 4 bytes |
+| Total | 1256 bytes | 392 bytes |
+
+The total is 1648 bytes, which fits one 2 KiB RAM (one RAMB18 on the Genesys 2), so smaller buffers would save nothing.
+The RAM is in `clk_usb_i`, apart from the packet buffer: a split's data is copied between a packet buffer slot and the translator, at most 188 bytes or 3.2 us.
+
+Linux stays below 16 start-splits per microframe by its budget.
+TinyUSB does not budget, so more than 16 full- and low-speed interrupt endpoints due in one frame would overflow; a start-split without room is dropped, and its complete-split answered with NYET, which the driver sees as an error.
+
+### Polling for results
+
+On a real bus, a complete-split takes wire time, which paces the asynchronous schedule while a hub's TT is busy.
+Here the answer is immediate, so the schedule engine would read the same queue heads from memory without pause for the 50 us or more that a transaction takes.
+After a walk of the whole asynchronous list in which the translator answered everything with NAK or NYET, the schedule engine therefore waits until the translator finishes a transaction or the next microframe starts.
+
+### Errors
+
+- **Control and bulk:** the translator runs a transaction that ends in a timeout, a CRC error or babble again, up to three times in all, and then reports STALL, as USB 2.0 section 11.17.1 asks of a hub's TT.
+  A NAK or STALL from the device is reported as it is, without a retry.
+- **Periodic:** no retry; an error in an interrupt or isochronous IN packet is reported as ERR, and the error counter in the queue head does the rest.
+- **Clearing buffers:** a control or bulk buffer is freed when its result has been given to a complete-split.
+  A driver can also abandon a transaction between its start- and complete-split (Linux when it unlinks a transfer), and will not send Clear-TT-Buffer to the root hub.
+  A start-split therefore replaces a waiting transaction or a finished result for the same device address and endpoint (and direction, for bulk), and gets NAK while one is on the wire.
+  A hub's TT must instead take such a start-split for a repeat whose ACK was lost, which cannot happen here.
+  A finished result that no complete-split has collected within 8 frames is dropped.
+- **Port events:** a disconnect, a port reset, `USBCMD.HCRESET` and stopping the controller drop everything the translator holds for the port.
+
+The 8 frames are a first choice, to be checked against how long a slow memory can hold up the asynchronous schedule: the limit must be longer than any delay of a live queue.
 
 ## Plan
 
 The translator is built in steps, alongside the parts of the controller it depends on (see the [build plan](architecture.md#build-plan)):
 
-1. **Design first:** settle the open questions below before the link layer is changed, because they decide its interfaces.
+1. **Design:** this document.
 2. **Link layer:** full- and low-speed operation in the PHY adapter, the link, the frame timer, port control and the transaction engine, tested with full- and low-speed device models.
 3. **Control and bulk:** with split transactions on the asynchronous schedule.
 4. **Interrupt:** with split transactions on the periodic schedule.
@@ -115,8 +213,6 @@ Until step 3 is done, a split transaction to the root hub ends with a transactio
 
 ## Open questions
 
-These are settled by the design step, before the link layer is changed.
-
-- Whether the translator should use the transaction engine and link (with a speed setting) or a small full- and low-speed engine of its own on the port.
-- How many periodic transactions per microframe the translator must buffer, given how Linux budgets a single-TT hub.
-- Whether TinyUSB's EHCI driver supports a root-port TT in the configuration Pavona's tests would use, since the first board tests in Wren depend on it.
+- The TUSB1210's behaviour with low-speed packets on a full-speed bus (`XcvrSelect` = 3), to be checked with the adapter.
+- How an OUT packet is aborted: USB 2.0 section 11.18.6.1 asks for a bit-stuffing error, which depends on what the PHY interface can send.
+- Whether the 8-frame limit on uncollected results suits Mocha's memory latency.
