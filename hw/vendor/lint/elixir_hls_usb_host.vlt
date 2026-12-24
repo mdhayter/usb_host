@@ -1,0 +1,9 @@
+// Copyright Mark Hayter.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+//
+// The imported files are kept as they are, so their warnings are not of interest.
+
+`verilator_config
+
+lint_off -file "*/elixir_hls_usb_host/rtl/*"

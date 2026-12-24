@@ -12,7 +12,7 @@ Relative links in the documentation that point into Pavona's own `doc/` and `uti
 ## Status
 
 Planning.
-The specification, register description, testplan and architecture are written; of the RTL, only the start of the package `usb_ehci_pkg`.
+The specification, register description, testplan and architecture are written; the RTL has been started.
 The starting point for the link and transaction layers has been imported (`hw/vendor/elixir_hls_usb_host`), unchanged except for SPDX headers.
 
 ## Layout

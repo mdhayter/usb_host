@@ -4,7 +4,7 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is at the planning stage: the RTL is the imported link layer described in [the starting point](#starting-point-the-imported-link-layer) and the start of the package `usb_ehci_pkg`.
+The block is at the planning stage: the RTL is the imported link layer described in [the starting point](#starting-point-the-imported-link-layer) and the files rewritten from it so far, in `rtl/`.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
 ## Goals
@@ -535,7 +535,7 @@ The plan for each file:
 | `usb_hs_chirp.v` | Port control's reset and chirp sequencer | Started by `PORTSC.PR`, timed in hardware rather than armed by software |
 | `usb_sof.v` | Frame timer | Frame number from `FRINDEX`; microframe budget for the scheduler |
 | `usb_xact.v` | Transaction engine | Requests from the scheduler FIFO, data from the packet buffer slots, no fixed guard window |
-| `usb_tx_mux.v` | Transmit arbiter | None |
+| `usb_tx_mux.v` | `usb_ehci_tx_arb` (transmit arbiter; rewritten) | None |
 | `usb_xact_arb.v`, `usb_bufs.v`, `usb_bulk_in.v` | Not used | Reference only |
 
 ### Where the code lives

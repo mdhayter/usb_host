@@ -1,0 +1,22 @@
+CAPI=2:
+# Copyright Mark Hayter.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+name: "elixir_hls:ip:usb_host:0.1"
+description: "Imported high-speed USB host link layer, the reference for usb_ehci's tests"
+filesets:
+  files_rtl:
+    files:
+      - elixir_hls_usb_host/rtl/usb_tx_mux.v
+    file_type: verilogSource
+
+  files_verilator_waiver:
+    files:
+      - lint/elixir_hls_usb_host.vlt
+    file_type: vlt
+
+targets:
+  default:
+    filesets:
+      - tool_verilator ? (files_verilator_waiver)
+      - files_rtl

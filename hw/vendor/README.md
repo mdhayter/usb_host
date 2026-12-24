@@ -60,3 +60,4 @@ They are written in Verilog-2001 with active-high synchronous resets, unsuffixed
 The plan in [the `usb_ehci` architecture](../ip/usb_ehci/doc/architecture.md#starting-point-the-imported-link-layer) is to rewrite the ones used as new files in `hw/ip/usb_ehci/rtl`, in Pavona's Verilog style, in a separate, reviewable change.
 They are not patched here: the changes are a rewrite, and the hand-written upstream files are no longer developed (see [why not patches](../ip/usb_ehci/doc/architecture.md#why-not-patches-in-the-vendor-area)).
 This directory stays unmodified, apart from its SPDX headers, as the reference the rewrite is checked against.
+`elixir_hls_usb_host.core` gives the files to the tests that compare a rewritten module with the original.
