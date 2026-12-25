@@ -5,8 +5,7 @@
 // The controller without its connection to memory: the tops around it, one for each kind of bus,
 // add that.
 //
-// Still to come are the periodic schedule, split transactions, and what is behind the PHY
-// registers.
+// Still to come are the periodic schedule and split transactions.
 
 `include "prim_assert.sv"
 
@@ -59,6 +58,9 @@ module usb_ehci_core
   // Ports
   output utmi_req_t [NumPorts-1:0]                  utmi_req_o,
   input  utmi_rsp_t [NumPorts-1:0]                  utmi_rsp_i,
+  output logic [NumPorts-1:0]                       utmi_rst_n_o,  // for the PHY adapter
+  output phy_reg_req_t [NumPorts-1:0]               phy_reg_req_o,
+  input  phy_reg_rsp_t [NumPorts-1:0]               phy_reg_rsp_i,
   input  logic [NumPorts-1:0]                       usb_overcurrent_i
 );
 
@@ -144,13 +146,43 @@ module usb_ehci_core
   // Resets //
   ////////////
 
+  // The PHY's clock and reset. In low power mode, which is still to come, the clock may stop.
+  logic phy_running, phy_lost, phy_rst_n, rst_phy_usb_n;
+
+  usb_ehci_phy_mon u_phy_mon (
+    .clk_i,
+    .rst_ni,
+    .clk_usb_i,
+    .rst_usb_ni,
+    .scan_rst_ni,
+    .scanmode_i,
+    .phy_reset_i  (reg2hw.phy_ctrl.q[0]),
+    .clk_running_o(phy_running),
+    .lost_o       (phy_lost),
+    .low_power_i  (1'b0),
+    .rst_usb_no   (rst_phy_usb_n),
+    .phy_rst_no   (phy_rst_n)
+  );
+
+  assign utmi_rst_n_o = {NumPorts{rst_phy_usb_n}};
+
   logic rst_bus_n, rst_usb_n, usb_active, dma_stop;
+
+  // The clock counts as running only when the logic on it has left its reset, so that software that
+  // has seen it can use PHY_ACC.
+  always_comb begin
+    hw2reg.phy_status                = '0;
+    hw2reg.phy_status.clk_running.d  = MaxPorts'(phy_running && usb_active);
+    hw2reg.phy_status.clk_running.de = 1'b1;
+    hw2reg.phy_status.lost.d         = reg2hw.phy_status.lost.q | MaxPorts'(phy_lost);
+    hw2reg.phy_status.lost.de        = phy_lost;
+  end
 
   usb_ehci_reset u_reset (
     .clk_i,
     .rst_ni,
     .clk_usb_i,
-    .rst_usb_ni,
+    .rst_usb_ni     (rst_phy_usb_n),
     .scan_rst_ni,
     .scanmode_i,
     .hc_reset_i     (hc_reset),
@@ -314,11 +346,28 @@ module usb_ehci_core
   always_comb begin
     utmi_req_o              = '0;
     utmi_req_o[0]           = utmi_req;
-    utmi_req_o[0].phy_reset = reg2hw.phy_ctrl.q[0];
+    utmi_req_o[0].phy_reset = !phy_rst_n;
   end
 
-  assign hw2reg.phy_acc    = '0;
-  assign hw2reg.phy_status = '0;
+  // USBCMD.HCRESET doesn't reset this, nor the PHY adapter.
+  usb_ehci_hw2reg_phy_acc_mreg_t phy_acc;
+
+  usb_ehci_phy_acc u_phy_acc (
+    .clk_i,
+    .rst_ni,
+    .reg2hw_i     (reg2hw.phy_acc[0]),
+    .hw2reg_o     (phy_acc),
+    .usb_active_i (usb_active),
+    .clk_usb_i,
+    .rst_usb_ni   (rst_phy_usb_n),
+    .phy_reg_req_o(phy_reg_req_o[0]),
+    .phy_reg_rsp_i(phy_reg_rsp_i[0])
+  );
+
+  always_comb begin
+    hw2reg.phy_acc    = '0;
+    hw2reg.phy_acc[0] = phy_acc;
+  end
 
   //////////////////////
   // Schedule and DMA //

@@ -9,7 +9,7 @@ module usb_ehci_phy_mon_tb;
 
   logic        clk = 1'b0;
   logic        clk_usb = 1'b0;
-  logic        rst_n, usb_on, phy_reset, low_power;
+  logic        rst_n, rst_chip_usb_n, usb_on, phy_reset, low_power;
   logic        running, lost, rst_usb_n, phy_rst_n;
   int unsigned bus_half;  // half a period of the bus clock in units of 0.5 ns
   int unsigned lost_cnt;
@@ -20,6 +20,7 @@ module usb_ehci_phy_mon_tb;
     .clk_i        (clk),
     .rst_ni       (rst_n),
     .clk_usb_i    (clk_usb),
+    .rst_usb_ni   (rst_chip_usb_n),
     .scan_rst_ni  (1'b1),
     .scanmode_i   (prim_mubi_pkg::MuBi4False),
     .phy_reset_i  (phy_reset),
@@ -84,11 +85,12 @@ module usb_ehci_phy_mon_tb;
 
   task automatic run_rate(int unsigned half);
     int unsigned resets;
-    bus_half  = half;
-    rst_n     = 1'b0;
-    usb_on    = 1'b0;
-    phy_reset = 1'b0;
-    low_power = 1'b0;
+    bus_half       = half;
+    rst_n          = 1'b0;
+    rst_chip_usb_n = 1'b1;
+    usb_on         = 1'b0;
+    phy_reset      = 1'b0;
+    low_power      = 1'b0;
     #100ns;
     check(!phy_rst_n && !rst_usb_n, "everything in reset");
     lost_cnt = 0;
@@ -102,6 +104,16 @@ module usb_ehci_phy_mon_tb;
     resets = resets_cnt;
     #20us;
     expect_state(1'b1, 1'b1, 0, "clock stays");
+    check(resets_cnt == resets, "no reset while the clock runs");
+
+    // The chip's reset of this domain is not a loss of the PHY.
+    rst_chip_usb_n = 1'b0;
+    settle();
+    expect_state(1'b1, 1'b0, 0, "the chip's reset");
+    rst_chip_usb_n = 1'b1;
+    settle();
+    expect_state(1'b1, 1'b1, 0, "after the chip's reset");
+    resets = resets_cnt;
 
     // Low power mode, which keeps the logic's state
     low_power = 1'b1;
@@ -114,7 +126,7 @@ module usb_ehci_phy_mon_tb;
     usb_on = 1'b1;
     settle();
     expect_state(1'b1, 1'b1, 0, "clock back after low power mode");
-    check(resets_cnt == resets, "no reset from the clock's start to here");
+    check(resets_cnt == resets, "no reset in low power mode");
 
     // Software holds the PHY in reset, and its clock stops.
     @(negedge clk);

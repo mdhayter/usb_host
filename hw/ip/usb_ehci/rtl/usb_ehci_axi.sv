@@ -75,6 +75,9 @@ module usb_ehci_axi
   // Root-hub ports, in the clk_usb_i domain (usb_overcurrent_i is asynchronous)
   output utmi_req_t [NumPorts-1:0]                  utmi_req_o,
   input  utmi_rsp_t [NumPorts-1:0]                  utmi_rsp_i,
+  output logic [NumPorts-1:0]                       utmi_rst_n_o,  // for the PHY adapter
+  output phy_reg_req_t [NumPorts-1:0]               phy_reg_req_o,
+  input  phy_reg_rsp_t [NumPorts-1:0]               phy_reg_rsp_i,
   input  logic [NumPorts-1:0]                       usb_overcurrent_i,
 
   // The companion controller's ports, in the clk_usb_i domain
@@ -138,6 +141,9 @@ module usb_ehci_axi
     .intr_phy_lost_o,
     .utmi_req_o,
     .utmi_rsp_i,
+    .utmi_rst_n_o,
+    .phy_reg_req_o,
+    .phy_reg_rsp_i,
     .usb_overcurrent_i
   );
 

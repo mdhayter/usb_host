@@ -55,6 +55,7 @@ module usb_ehci_ulpi_serial_tb;
     .clk_i        (clk_bus),
     .rst_ni       (rst_n),
     .clk_usb_i    (clk),
+    .rst_usb_ni   (1'b1),
     .scan_rst_ni  (1'b1),
     .scanmode_i   (prim_mubi_pkg::MuBi4False),
     .phy_reset_i  (req.phy_reset),

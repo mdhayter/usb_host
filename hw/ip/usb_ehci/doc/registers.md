@@ -198,7 +198,7 @@ The PHY has lost its power or reset itself, and its registers, the tuning includ
 Write 1 to clear.
 
 ### PHY_STATUS . clk_running
-The PHY's clock runs: bit n - 1 for port n. 0 while the PHY is in reset or in low power mode, or has no power.
+The PHY's clock runs, and PHY_ACC_<n> can be used: bit n - 1 for port n. 0 while the PHY is in reset or in low power mode, or has no power, or with rst_usb_ni.
 
 ## PHY_CTRL
 Each port's PHY reset.
@@ -266,7 +266,7 @@ The result of the last access.
 | 0x0     | ok       | The access completed.                                                                     |
 | 0x1     | refused  | A write to a register the controller owns; nothing was written.                           |
 | 0x2     | no_clock | The PHY's clock is not running (reset, low power mode or no power); nothing was accessed. |
-| 0x3     | timeout  | The PHY did not complete the access in time.                                              |
+| 0x3     | timeout  | The PHY did not complete the access within 50,000 cycles of clk_i.                        |
 
 
 ### PHY_ACC . go

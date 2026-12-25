@@ -498,7 +498,7 @@ It is not built into the hardware: firmware provides it.
 - **Reads** of any register, for example the vendor and product ID during bring-up.
 - **Writes** only to the scratch register (0x16 to 0x18) and to addresses 0x30 and above: the vendor-specific registers (0x30 to 0x3F, and extended 0x80 to 0xFF) and ULPI's reserved extended addresses 0x40 to 0x7F, which no PHY is known to use and no ULPI revision defines.
   The filter applies to the register reached: in ULPI's extended space 0x00 to 0x3F are the immediate registers, so an extended write to 0x04 is still a write to Function Control and is refused.
-  The adapter refuses a write to any other register, which it owns, and reports `ERR` = `REFUSED`.
+  The block refuses a write to any other register, which the adapter owns, and reports `ERR` = `REFUSED`.
   The scratch register is allowed because Linux's ULPI bus checks the interface by writing and reading it before it binds a PHY driver.
 - **One address, 0x00 to 0xFF:** ULPI's command byte has a 6-bit address, and 0x2F in it is an escape to an extended access whose 8-bit address follows.
   DWC3 makes software choose (`ADDR` = 0x2F with the address in a second field); here the adapter chooses: immediate access for 0x00 to 0x3F, extended for 0x40 to 0xFF.
@@ -507,10 +507,13 @@ It is not built into the hardware: firmware provides it.
   The TUSB1210's tuning is at 0x80.
 - **When:** the adapter serves an access only while its port is idle between transactions, as it does its own register writes.
   With the PHY's clock stopped (reset, low power mode or no power) the access ends at once with `ERR` = `NO_CLOCK`: it does not wake the PHY as ChipIdea's ULPI viewport can, since tuning is written while the port is powered and awake, and an access the PHY does not complete ends with `ERR` = `TIMEOUT`, so software never waits for ever.
+  The limit is 50,000 cycles of `clk_i` (1 ms at 50 MHz), and only a port reset keeps the adapter busy for longer.
+  After a timeout the next access waits until the adapter has answered the old one.
 - **`PHY_CTRL.RESET`:** holds a port's PHY in reset, through the chip level's reset pin.
 - **`PHY_STATUS`:** each PHY's clock running (`CLK_RUNNING`), and the sticky `LOST` bit, with the `phy_lost` interrupt, for a PHY whose clock stopped when the controller had neither reset it nor put it in low power mode.
   `usb_ehci_phy_mon` makes both from a divided copy of the PHY's clock, synchronised to the bus clock.
-  It also drives the PHY's reset pin, and holds the logic on the PHY's clock in reset while the PHY is in reset and from its loss until the clock is back; in low power mode that logic keeps its state.
+  It also drives the PHY's reset (`phy_reset` of `utmi_req_o`), and holds the logic on the PHY's clock in reset while the PHY is in reset and from its loss until the clock is back; in low power mode that logic keeps its state.
+  The adapter shares that reset, which leaves the block as `utmi_rst_n_o`: the chip level connects it to the adapter's `rst_ni`.
 - **After a PHY reset** the tuning is lost, and firmware writes it again (see [What resets the PHY](#what-resets-the-phy)).
 - **On an ASIC** the chip-level glue maps the same requests to the PHY macro's own tuning inputs or control port.
 

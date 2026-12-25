@@ -72,7 +72,8 @@ Each port's PHY registers are reached through `PHY_ACC_<n>` at the block's base,
 
 1. Wait for `PHY_ACC_<n>.BUSY` to read 0.
 2. Write in one write: `ADDR` (0x00 to 0xFF; the controller uses ULPI's extended access above 0x3F), `DATA` and `WRITE` = 1 for a write, and `GO` = 1.
-3. Poll until `BUSY` reads 0, with a timeout; the access waits for the port to be idle between transactions, so it takes up to a few tens of microseconds.
+3. Poll until `BUSY` reads 0, with a timeout; the access waits for the port to be idle between transactions, so it takes up to about 100 us.
+   In a port reset (`PORTSC.PR`) it can end with `TIMEOUT`.
 4. Check `ERR`: `OK`, `REFUSED` (a write to a register the controller owns), `NO_CLOCK` (the PHY is in reset, in low power mode or unpowered) or `TIMEOUT`.
    After a read, `DATA` holds the value.
 

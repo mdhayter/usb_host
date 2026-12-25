@@ -17,7 +17,8 @@ module usb_ehci_phy_mon #(
 ) (
   input  logic                   clk_i,
   input  logic                   rst_ni,
-  input  logic                   clk_usb_i,  // the PHY's clock, which may stop
+  input  logic                   clk_usb_i,   // the PHY's clock, which may stop
+  input  logic                   rst_usb_ni,  // the chip's reset of that domain
   // Scan
   input  logic                   scan_rst_ni,
   input  prim_mubi_pkg::mubi4_t  scanmode_i,
@@ -109,7 +110,7 @@ module usb_ehci_phy_mon #(
   assign lost_o        = running_q && !running_d && !phy_reset_i && !low_power;
 
   // The logic on the PHY's clock keeps its state in low power mode. It is in reset while the PHY
-  // is, and from the loss of the PHY until the clock is back.
+  // is, and from the loss of the PHY until the clock is back, or while the chip says so.
   always_comb begin
     usb_on_d = usb_on_q;
     if (phy_reset_i || lost_o) begin
@@ -143,7 +144,7 @@ module usb_ehci_phy_mon #(
 
   prim_rst_sync u_rst_usb (
     .clk_i      (clk_usb_i),
-    .d_i        (rst_usb_n_q),
+    .d_i        (rst_usb_n_q && rst_usb_ni),
     .q_o        (rst_usb_no),
     .scan_rst_ni,
     .scanmode_i

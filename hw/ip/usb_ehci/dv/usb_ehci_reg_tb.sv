@@ -39,6 +39,8 @@ module usb_ehci_reg_tb;
   logic [1:0]      intr_ehci, intr_phy_lost;
   logic            overcurrent = 1'b0;
   utmi_req_t [1:0] utmi_req;
+  logic [1:0]      utmi_rst_n;
+  phy_reg_req_t [1:0] phy_reg_req;
   logic [1:0]      comp_dp, comp_dn, comp_d, comp_oc;
   int unsigned     alerts [2];
   int unsigned     bad_alerts [2];
@@ -65,6 +67,9 @@ module usb_ehci_reg_tb;
       .intr_phy_lost_o        (intr_phy_lost[i]),
       .utmi_req_o             (utmi_req[i]),
       .utmi_rsp_i             ('0),
+      .utmi_rst_n_o           (utmi_rst_n[i]),
+      .phy_reg_req_o          (phy_reg_req[i]),
+      .phy_reg_rsp_i          ('0),
       .usb_overcurrent_i      (overcurrent),
       .companion_tx_d_i       (1'b0),
       .companion_tx_se0_i     (1'b0),
@@ -342,8 +347,8 @@ module usb_ehci_reg_tb;
     '{USB_EHCI_STATUS_OFFSET,           32'h1,         32'h0},
     '{USB_EHCI_BUILD_CONFIG_OFFSET,     32'h421,       32'h0},
     '{USB_EHCI_DMA_ERR_ADDR_OFFSET,     32'h0,         32'h0},
-    '{USB_EHCI_PHY_STATUS_OFFSET,       32'h0,         32'h0},
-    '{USB_EHCI_PHY_CTRL_OFFSET,         32'h0,         32'hff},
+    '{USB_EHCI_PHY_STATUS_OFFSET,       32'h1,         32'h0},
+    '{USB_EHCI_PHY_CTRL_OFFSET,         32'h0,         32'hfe},
     '{USB_EHCI_HCCAPBASE_OFFSET,        32'h0100_0020, 32'h0},
     '{USB_EHCI_HCSPARAMS_OFFSET,        32'h11,        32'h0},
     '{USB_EHCI_HCCPARAMS_OFFSET,        32'h10,        32'h0},
@@ -367,6 +372,7 @@ module usb_ehci_reg_tb;
       USB_EHCI_ALERT_TEST_OFFSET: return '0;
       USB_EHCI_USBCMD_OFFSET:     return data & ~32'h43;
       USB_EHCI_PORTSC_0_OFFSET:   return data & ~32'h100;
+      USB_EHCI_PHY_CTRL_OFFSET:   return data & ~32'h1;
       default:                    return data;
     endcase
   endfunction
@@ -409,14 +415,10 @@ module usb_ehci_reg_tb;
       check_reg(RegInfo[i].offset,
                 (data & RegInfo[i].writable) | (RegInfo[i].reset & ~RegInfo[i].writable),
                 "after a write");
-      check(utmi_req[0].phy_reset == (RegInfo[i].offset == USB_EHCI_PHY_CTRL_OFFSET && data[0]),
-            "PHY_CTRL.RESET at the port");
       write_reg(RegInfo[i].offset, safe(RegInfo[i].offset, ~data));
       check_reg(RegInfo[i].offset,
                 (~data & RegInfo[i].writable) | (RegInfo[i].reset & ~RegInfo[i].writable),
                 "after its complement");
-      check(utmi_req[0].phy_reset == (RegInfo[i].offset == USB_EHCI_PHY_CTRL_OFFSET && !data[0]),
-            "PHY_CTRL.RESET at the port");
       write_reg(RegInfo[i].offset, safe(RegInfo[i].offset, RegInfo[i].reset));
     end
     // PHY_CTRL and the interrupt enables keep their values over HCRESET, the others don't.
@@ -497,6 +499,8 @@ module usb_ehci_reg_tb;
     rst_usb_n   = 1'b0;
     repeat (5) @(negedge clk);
     check_reg(USB_EHCI_STATUS_OFFSET, 32'h0, "the USB side in reset");
+    check_reg(USB_EHCI_PHY_STATUS_OFFSET, 32'h0, "its clock can't be used");
+    check(!utmi_rst_n[0], "the PHY adapter's reset");
     // The timer ran, and stands still without its clock.
     check_reg(USB_EHCI_USBSTS_OFFSET, 32'h1000, "halted without the USB side");
     usb_clk_on = 1'b0;
@@ -509,9 +513,31 @@ module usb_ehci_reg_tb;
     wait_reg(USB_EHCI_USBCMD_OFFSET, 32'h2, 32'h0, 100, "HCRESET without the USB clock");
     write_reg(USB_EHCI_USBCMD_OFFSET, 32'h8_0001);
     check_reg(USB_EHCI_USBSTS_OFFSET, 32'h1000, "RS without the USB clock");
+    // The loss of the clock, and what is left of it when the clock is back
+    repeat (150) @(negedge clk);
+    check_reg(USB_EHCI_PHY_STATUS_OFFSET, 32'h100, "the PHY is lost");
+    check_reg(USB_EHCI_INTR_STATE_OFFSET, 32'h2, "the interrupt for it");
     usb_clk_on = 1'b1;
-    repeat (10) @(negedge clk);
+    repeat (100) @(negedge clk);
     check_reg(USB_EHCI_STATUS_OFFSET, 32'h1, "the USB clock is back");
+    check_reg(USB_EHCI_PHY_STATUS_OFFSET, 32'h101, "the PHY's clock is back");
+    check(utmi_rst_n[0], "the PHY adapter out of reset");
+    write_reg(USB_EHCI_PHY_STATUS_OFFSET, 32'h100);
+    check_reg(USB_EHCI_PHY_STATUS_OFFSET, 32'h1, "LOST cleared");
+    check_reg(USB_EHCI_INTR_STATE_OFFSET, 32'h0, "the interrupt ends");
+
+    // Software's reset of the PHY
+    write_reg(USB_EHCI_PHY_CTRL_OFFSET, 32'h1);
+    repeat (3) @(negedge clk);
+    check(utmi_req[0].phy_reset && !utmi_req[1].phy_reset && !utmi_rst_n[0], "PHY_CTRL.RESET");
+    check_reg(USB_EHCI_PHY_STATUS_OFFSET, 32'h0, "PHY_STATUS in the PHY's reset");
+    write_reg(USB_EHCI_PHY_CTRL_OFFSET, 32'hfe);
+    repeat (100) @(negedge clk);
+    check(!utmi_req[0].phy_reset, "the end of PHY_CTRL.RESET");
+    check_reg(USB_EHCI_PHY_STATUS_OFFSET, 32'h1, "PHY_STATUS after the PHY's reset");
+    write_reg(USB_EHCI_PHY_CTRL_OFFSET, 32'h0);
+
+    write_reg(USB_EHCI_USBCMD_OFFSET, 32'h8_0001);
     wait_reg(USB_EHCI_FRINDEX_OFFSET, 32'h3fff, 32'h1, 2 * UframeCycles, "the timer runs");
     write_reg(USB_EHCI_USBCMD_OFFSET, 32'h2);
     wait_reg(USB_EHCI_USBCMD_OFFSET, 32'h2, 32'h0, 100, "HCRESET at the end");
@@ -555,13 +581,13 @@ module usb_ehci_reg_tb;
   endtask
 
   logic unused_bits;
-  assign unused_bits = ^{utmi_req[1], intr_ehci[1], intr_phy_lost[1]};
+  assign unused_bits = ^{utmi_req[1], utmi_rst_n[1], phy_reg_req, intr_ehci[1], intr_phy_lost[1]};
 
   initial begin
     repeat (5) @(negedge clk);
     rst_n     = 1'b1;
     rst_usb_n = 1'b1;
-    repeat (20) @(negedge clk);
+    repeat (100) @(negedge clk);
     test_values();
     test_run();
     test_interrupts();

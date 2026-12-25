@@ -106,6 +106,19 @@ package usb_ehci_pkg;
     logic         tx_lost;
   } utmi_rsp_t;
 
+  // Access to a register of the PHY through its adapter: valid is a pulse, and so is the answer.
+  typedef struct packed {
+    logic       valid;
+    logic       we;
+    logic [7:0] addr;
+    logic [7:0] wdata;
+  } phy_reg_req_t;
+
+  typedef struct packed {
+    logic       done;
+    logic [7:0] rdata;
+  } phy_reg_rsp_t;
+
   // RxEvent of an RX CMD, its bits 5:4, when the PHY reports a receive error, and when it reports
   // that the device has gone (ULPI 1.1 table 7). Bit 4 alone is RxActive.
   parameter logic [1:0] RxEventError      = 2'b11;

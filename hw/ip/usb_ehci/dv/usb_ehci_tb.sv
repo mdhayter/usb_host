@@ -40,11 +40,17 @@ module usb_ehci_tb;
   localparam logic [31:0] LsK = 32'h400;
   localparam logic [31:0] LsJ = 32'h800;
   localparam logic [31:0] Pp = 32'h1000;
+  // PHY_ACC
+  localparam logic [31:0] PhyBusy = 32'h80_0000;
+  localparam logic [31:0] PhyDone = 32'h100_0000;
+  localparam logic [31:0] PhyGo = 32'h200_0000;
+  localparam logic [31:0] PhyErr = 32'hc00_0000;
 
   int unsigned errors = 0;
   logic        clk, clk_usb;
-  logic        rst_n = 1'b0;
-  logic        rst_usb_n = 1'b0;
+  logic        rst_n = 1'b1;     // its fall resets the PHY's side, which has no clock yet
+  logic        phy_power = 1'b1;
+  logic        phy_rst_n;        // the PHY has power, and is not in reset
 
   initial begin
     clk = 1'b0;
@@ -52,7 +58,7 @@ module usb_ehci_tb;
   end
   initial begin
     clk_usb = 1'b0;
-    forever #5 clk_usb = !clk_usb;
+    forever #5 clk_usb = !clk_usb && phy_rst_n;
   end
 
   task automatic check(logic ok, string what);
@@ -71,6 +77,9 @@ module usb_ehci_tb;
   prim_alert_pkg::alert_tx_t [NumAlerts-1:0] alert_tx;
   logic              intr_ehci, intr_phy_lost;
   logic              overcurrent = 1'b0;
+  logic              utmi_rst_n;
+  phy_reg_req_t      phy_reg_req;
+  phy_reg_rsp_t      phy_reg_rsp;
   utmi_req_t         utmi_req;
   utmi_rsp_t         utmi_rsp;
   logic              comp_dp, comp_dn, comp_d, comp_oc;
@@ -79,7 +88,7 @@ module usb_ehci_tb;
     .clk_i                  (clk),
     .rst_ni                 (rst_n),
     .clk_usb_i              (clk_usb),
-    .rst_usb_ni             (rst_usb_n),
+    .rst_usb_ni             (rst_n),
     .scan_rst_ni            (1'b1),
     .scanmode_i             (prim_mubi_pkg::MuBi4False),
     .tl_d_i                 (tl_h2d),
@@ -92,6 +101,9 @@ module usb_ehci_tb;
     .intr_phy_lost_o        (intr_phy_lost),
     .utmi_req_o             (utmi_req),
     .utmi_rsp_i             (utmi_rsp),
+    .utmi_rst_n_o           (utmi_rst_n),
+    .phy_reg_req_o          (phy_reg_req),
+    .phy_reg_rsp_i          (phy_reg_rsp),
     .usb_overcurrent_i      (overcurrent),
     .companion_tx_d_i       (1'b0),
     .companion_tx_se0_i     (1'b0),
@@ -138,23 +150,26 @@ module usb_ehci_tb;
 
   utmi_req_t   phy_req;
   utmi_rsp_t   phy_rsp;
-  logic        dir, nxt, stp, reg_done;
-  logic [7:0]  link_data, link_oe, phy_data, reg_rdata;
+  logic        dir, nxt, stp;
+  logic [7:0]  link_data, link_oe, phy_data;
+  logic        phy_dead = 1'b0;
   int unsigned phy_resets, rx_cmds, interrupted, bus_errors;
+
+  assign phy_rst_n = phy_power && rst_n && !utmi_req.phy_reset;
 
   usb_ehci_ulpi #(
     .PhyCfg(UlpiPhyTusb1210)
   ) u_ulpi (
     .clk_i         (clk_usb),
-    .rst_ni        (rst_usb_n),
+    .rst_ni        (utmi_rst_n),
     .utmi_req_i    (utmi_req),
     .utmi_rsp_o    (utmi_rsp),
-    .reg_req_i     (1'b0),
-    .reg_we_i      (1'b0),
-    .reg_addr_i    ('0),
-    .reg_wdata_i   ('0),
-    .reg_done_o    (reg_done),
-    .reg_rdata_o   (reg_rdata),
+    .reg_req_i     (phy_reg_req.valid),
+    .reg_we_i      (phy_reg_req.we),
+    .reg_addr_i    (phy_reg_req.addr),
+    .reg_wdata_i   (phy_reg_req.wdata),
+    .reg_done_o    (phy_reg_rsp.done),
+    .reg_rdata_o   (phy_reg_rsp.rdata),
     .ulpi_dir_i    (dir),
     .ulpi_nxt_i    (nxt),
     .ulpi_data_i   (phy_data),
@@ -166,7 +181,7 @@ module usb_ehci_tb;
   logic        host_busy, host_pkt, dev_busy, high_speed;
   usb_ehci_ulpi_phy u_phy (
     .clk_i         (clk_usb),
-    .rst_ni        (rst_usb_n),
+    .rst_ni        (phy_rst_n),
     .ulpi_dir_o    (dir),
     .ulpi_nxt_o    (nxt),
     .ulpi_stp_i    (stp),
@@ -178,7 +193,7 @@ module usb_ehci_tb;
     .host_busy_i   (host_busy),
     .noise_i       (1'b0),
     .break_i       (1'b0),
-    .dead_i        (1'b0),
+    .dead_i        (phy_dead),
     .resets_o      (phy_resets),
     .rx_cmds_o     (rx_cmds),
     .interrupted_o (interrupted),
@@ -192,7 +207,7 @@ module usb_ehci_tb;
   int unsigned host_len, host_gap, resets, keep_alives, broken_rules;
   usb_ehci_utmi_device u_device (
     .clk_i        (clk_usb),
-    .rst_ni       (rst_usb_n),
+    .rst_ni       (rst_n),
     .utmi_req_i   (phy_req),
     .utmi_rsp_o   (phy_rsp),
     .attach_i     (attach),
@@ -214,7 +229,7 @@ module usb_ehci_tb;
 
   logic unused_bits;
   assign unused_bits = ^{alert_tx, comp_dp, comp_dn, comp_d, comp_oc, mem_writes,
-                         mem_most, reg_done, reg_rdata, link_oe[6:0], rx_cmds, interrupted,
+                         mem_most, link_oe[6:0], rx_cmds, interrupted,
                          host_gap, dev_busy, resets, keep_alives};
 
   localparam int unsigned DescLen = 18;
@@ -575,6 +590,66 @@ module usb_ehci_tb;
     end
   endtask
 
+  // One access through PHY_ACC, with the result it must have
+  task automatic access_phy(logic we, logic [7:0] addr, logic [7:0] wdata, logic [1:0] want_err,
+                            output logic [7:0] rdata);
+    logic [31:0] value;
+    logic        unused_value;
+    write_reg(USB_EHCI_PHY_ACC_0_OFFSET, PhyGo | {9'h0, we, 6'h0, addr, wdata});
+    value = PhyBusy;
+    while ((value & PhyBusy) != '0) read_reg(USB_EHCI_PHY_ACC_0_OFFSET, value);
+    unused_value = ^value;
+    check((value & (PhyDone | PhyErr)) == (PhyDone | {4'h0, want_err, 26'h0}),
+          $sformatf("PHY register 0x%x: PHY_ACC is 0x%x", addr, value));
+    rdata = value[7:0];
+  endtask
+
+  task automatic write_phy(logic [7:0] addr, logic [7:0] wdata);
+    logic [7:0] unused_rdata;
+    access_phy(1'b1, addr, wdata, 2'd0, unused_rdata);
+    check(u_phy.regs[addr] == wdata, "a PHY register is written");
+  endtask
+
+  task automatic read_phy(logic [7:0] addr, logic [7:0] want);
+    logic [7:0] rdata;
+    access_phy(1'b0, addr, '0, 2'd0, rdata);
+    check(rdata == want, $sformatf("PHY register 0x%x reads 0x%x, not 0x%x", addr, rdata, want));
+  endtask
+
+  // What firmware does before it powers the port, and accesses that fail
+  task automatic test_phy_registers();
+    logic [31:0] data;
+    logic [7:0]  unused_rdata;
+    read_phy(8'h00, 8'h51);
+    read_phy(8'h01, 8'h04);
+    read_phy(8'h02, 8'h07);
+    read_phy(8'h03, 8'h15);
+    write_phy(8'h16, 8'h5a);
+    read_phy(8'h16, 8'h5a);
+    write_phy(8'h80, 8'h35);
+    read_phy(8'h80, 8'h35);
+    data = {24'h0, u_phy.regs[8'h04]};
+    access_phy(1'b1, 8'h04, 8'hff, 2'd1, unused_rdata);
+    check(u_phy.regs[8'h04] == data[7:0], "a refused write changes nothing");
+
+    // A PHY that doesn't answer, and then does
+    phy_dead = 1'b1;
+    access_phy(1'b0, 8'h00, '0, 2'd3, unused_rdata);
+    phy_dead = 1'b0;
+    read_phy(8'h80, 8'h35);
+
+    // Software's reset, after which the PHY has forgotten its tuning
+    write_reg(USB_EHCI_PHY_CTRL_OFFSET, 32'h1);
+    repeat (5) @(negedge clk);
+    access_phy(1'b0, 8'h00, '0, 2'd2, unused_rdata);
+    read_reg(USB_EHCI_PHY_STATUS_OFFSET, data);
+    check(data == '0, "PHY_STATUS in the PHY's reset");
+    write_reg(USB_EHCI_PHY_CTRL_OFFSET, 32'h0);
+    while (data != 32'h1) read_reg(USB_EHCI_PHY_STATUS_OFFSET, data);
+    read_phy(8'h80, 8'h00);
+    check(!intr_phy_lost, "software's reset is no loss");
+  endtask
+
   // The doorbell, and a device that doesn't answer
   task automatic test_events();
     logic [31:0] qtd, data;
@@ -597,6 +672,7 @@ module usb_ehci_tb;
   // not lose or repeat anything.
   task automatic test_stop();
     logic [31:0] status, frindex, frindex_before;
+    logic [7:0]  tuning;
     logic        unused_status;
     while (stops != 0) begin
       read_reg(USB_EHCI_FRINDEX_OFFSET, frindex_before);
@@ -612,6 +688,11 @@ module usb_ehci_tb;
       repeat (1000) @(negedge clk);
       check(mem_reads == reads_halted, "no DMA when halted");
       write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync);
+      // The PHY's registers, while the transfer goes on
+      repeat ($urandom_range(3000)) @(negedge clk);
+      tuning = 8'($urandom);
+      write_phy(8'h80, tuning);
+      read_phy(8'h80, tuning);
       stops--;
     end
   endtask
@@ -625,10 +706,14 @@ module usb_ehci_tb;
     logic [31:0] data;
     int unsigned out_time, in_time, waited;
     real         out_rate, in_rate;
+    @(negedge clk);
+    rst_n = 1'b0;
     repeat (5) @(negedge clk);
-    rst_n     = 1'b1;
-    rst_usb_n = 1'b1;
+    rst_n = 1'b1;
     repeat (100) @(negedge clk);
+    read_reg(USB_EHCI_STATUS_OFFSET, data);
+    check(data == 32'h1, "USB_ACTIVE");
+    test_phy_registers();
 
     // The first steps of the programmer's guide
     write_reg(USB_EHCI_USBCMD_OFFSET, 32'h2);
@@ -730,11 +815,15 @@ module usb_ehci_tb;
 
     // The PHY goes away and comes back, with a device all the time.
     connect(SpeedHigh);
-    rst_usb_n = 1'b0;
-    wait_irq(StsPcd, 100, "the PHY is lost");
+    phy_power = 1'b0;
+    wait_irq(StsPcd, 200, "the PHY is lost");
+    check(intr_phy_lost, "the interrupt for a lost PHY");
     check_port(Pp | Csc, "the PHY is lost");
     write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Csc);
-    rst_usb_n = 1'b1;
+    phy_power = 1'b1;
+    write_reg(USB_EHCI_PHY_STATUS_OFFSET, 32'h100);
+    repeat (3) @(negedge clk);
+    check(!intr_phy_lost, "LOST cleared");
     wait_irq(StsPcd, 20_000, "the PHY is back");
     check_port(Pp | Ccs | Csc | LsJ, "the PHY is back");
 

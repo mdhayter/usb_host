@@ -173,6 +173,32 @@
       struct:  "utmi_rsp",
       width:   "NumPorts"
     }
+    { name:    "utmi_rst_n",
+      desc:    '''
+               Reset of the logic on each port's PHY clock, active low, for the PHY adapter: active while the PHY is in reset or its clock has stopped, or with rst_usb_ni.
+               USBCMD.HCRESET does not activate it.
+               ''',
+      type:    "uni",
+      act:     "req",
+      struct:  "logic",
+      width:   "NumPorts"
+    }
+    { name:    "phy_reg_req",
+      desc:    "PHY_ACC_<n>'s accesses to each port's PHY registers, through the PHY adapter: a pulse with the direction, address and write data.",
+      type:    "uni",
+      act:     "req",
+      package: "usb_ehci_pkg",
+      struct:  "phy_reg_req",
+      width:   "NumPorts"
+    }
+    { name:    "phy_reg_rsp",
+      desc:    "The end of each access, a pulse, with the read data. Tie it to 0 if there is no register access: PHY_ACC_<n> then ends with ERR = TIMEOUT.",
+      type:    "uni",
+      act:     "rcv",
+      package: "usb_ehci_pkg",
+      struct:  "phy_reg_rsp",
+      width:   "NumPorts"
+    }
     { name:    "usb_overcurrent",
       desc:    "Port overcurrent, active high, asynchronous (synchronised inside).",
       type:    "uni",
@@ -334,7 +360,7 @@
       fields: [
         { bits: "7:0",
           name: "clk_running",
-          desc: "The PHY's clock runs: bit n - 1 for port n. 0 while the PHY is in reset or in low power mode, or has no power.",
+          desc: "The PHY's clock runs, and PHY_ACC_<n> can be used: bit n - 1 for port n. 0 while the PHY is in reset or in low power mode, or has no power, or with rst_usb_ni.",
           resval: "0"
         }
         { bits: "15:8",
@@ -428,7 +454,7 @@
               { value: "0", name: "ok", desc: "The access completed." }
               { value: "1", name: "refused", desc: "A write to a register the controller owns; nothing was written." }
               { value: "2", name: "no_clock", desc: "The PHY's clock is not running (reset, low power mode or no power); nothing was accessed." }
-              { value: "3", name: "timeout", desc: "The PHY did not complete the access in time." }
+              { value: "3", name: "timeout", desc: "The PHY did not complete the access within 50,000 cycles of clk_i." }
             ]
           }
         ]
