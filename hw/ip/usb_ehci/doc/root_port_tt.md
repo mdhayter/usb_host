@@ -174,6 +174,7 @@ The buffers are those USB 2.0 section 11.19 gives for a hub's TT:
 | Total | 1256 bytes | 392 bytes |
 
 The total is 1648 bytes, which fits one 2 KiB RAM (one RAMB18 on the Genesys 2), so smaller buffers would save nothing.
+`usb_ehci_tt` has only the 128 bytes for control and bulk so far.
 The RAM is in `clk_usb_i`, apart from the packet buffer: a split's data is copied between a packet buffer slot and the translator, at most 188 bytes or 3.2 us.
 
 Linux stays below 16 start-splits per microframe by its budget.
@@ -195,7 +196,9 @@ After a walk of the whole asynchronous list in which the translator answered eve
   A start-split therefore replaces a waiting transaction or a finished result for the same device address and endpoint (and direction, for bulk), and gets NAK while one is on the wire.
   A hub's TT must instead take such a start-split for a repeat whose ACK was lost, which cannot happen here.
   A finished result that no complete-split has collected within 8 frames is dropped.
-- **Port events:** a disconnect, a port reset, `USBCMD.HCRESET` and stopping the controller drop everything the translator holds for the port.
+- **Port events:** a disconnect, a port reset, disabling the port and `USBCMD.HCRESET` drop everything the translator holds for the port.
+  Stopping the controller does not, so that a transfer goes on when software starts it again: a result waits, and does not age while no microframes are counted.
+- **A complete-split without a start-split,** or whose result was dropped, gets a STALL for control and bulk, as from a hub (USB 2.0 section 11.17.2).
 
 The 8 frames are a first choice, to be checked against how long a slow memory can hold up the asynchronous schedule: the limit must be longer than any delay of a live queue.
 

@@ -10,6 +10,7 @@ filesets:
       - lowrisc:ip:tlul
       - lowrisc:ip:usb_ehci_pkg
       - lowrisc:prim:all
+      - lowrisc:prim:ram_2p
       - lowrisc:prim:ram_2p_async_adv
       - lowrisc:prim:rst_sync
       - lowrisc:tlul:adapter_host
@@ -39,6 +40,7 @@ filesets:
       - rtl/usb_ehci_reset.sv
       - rtl/usb_ehci_sched.sv
       - rtl/usb_ehci_state_sync.sv
+      - rtl/usb_ehci_tt.sv
       - rtl/usb_ehci_ulpi.sv
       - rtl/usb_ehci_usb.sv
       - rtl/usb_ehci_xact.sv

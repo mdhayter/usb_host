@@ -1,0 +1,417 @@
+// Copyright Mark Hayter.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Root-port transaction translator: between the schedule engine's requests and usb_ehci_xact. While
+// the port is at high speed everything passes through. At full or low speed it answers split
+// transactions as the translator of a hub does (USB 2.0 sections 11.14 to 11.17), and runs the
+// transactions in them on the port. doc/root_port_tt.md has the reasons for what differs from a
+// hub.
+//
+// Control and bulk: there are two buffers. A start-split gets an ACK if it has one, a
+// complete-split a NYET until the transaction has a result. An error on the port is tried up to
+// three times, and then a STALL. A result that nobody collects is dropped after 8 frames.
+//
+// Interrupt and isochronous splits are not there yet, and end like a packet that wasn't sent whole.
+
+`include "prim_assert.sv"
+
+module usb_ehci_tt
+  import usb_ehci_pkg::*;
+(
+  input  logic        clk_i,
+  input  logic        rst_ni,
+
+  // The schedule engine's transactions, one at a time, as for usb_ehci_xact
+  input  logic        req_valid_i,
+  output logic        req_ready_o,
+  input  xact_req_t   req_i,
+  output logic        rsp_valid_o,
+  input  logic        rsp_ready_i,
+  output xact_rsp_t   rsp_o,
+  // The packet buffer
+  output logic [12:0] buf_raddr_o,
+  input  logic [7:0]  buf_rdata_i,
+  output logic        buf_we_o,
+  output logic [12:0] buf_waddr_o,
+  output logic [7:0]  buf_wdata_o,
+
+  // The port. When it isn't enabled everything that is held for it is dropped.
+  input  logic        enabled_i,
+  input  usb_speed_e  speed_i,
+  input  logic        uframe_i,  // pulse: a microframe starts
+  output logic        result_o,  // pulse: a complete-split will have an answer now
+
+  // usb_ehci_xact
+  output logic        xreq_valid_o,
+  input  logic        xreq_ready_i,
+  output xact_req_t   xreq_o,
+  input  logic        xrsp_valid_i,
+  output logic        xrsp_ready_o,
+  input  xact_rsp_t   xrsp_i,
+  input  logic [12:0] xbuf_raddr_i,
+  output logic [7:0]  xbuf_rdata_o,
+  input  logic        xbuf_we_i,
+  input  logic [12:0] xbuf_waddr_i,
+  input  logic [7:0]  xbuf_wdata_i
+);
+
+  // The largest packet of a control or bulk endpoint at full speed
+  localparam logic [10:0] MaxAsyncLen = 11'd64;
+  localparam logic [1:0]  MaxTries = 2'd3;
+  // Microframes until a result is dropped: 8 frames
+  localparam logic [6:0]  MaxAge = 7'd64;
+
+  typedef enum logic [2:0] {
+    BufFree,
+    BufFilling,  // its payload is still copied
+    BufWaiting,
+    BufRunning,  // on the port
+    BufDone      // with a result
+  } buf_state_e;
+
+  typedef struct packed {
+    buf_state_e state;
+    xact_kind_e kind;
+    logic [6:0] addr;
+    logic [3:0] endp;
+    logic       control;
+    logic       low;
+    logic       data1;
+    logic [6:0] len;    // of the payload to send or, with the result, received
+    logic [1:0] tries;  // that failed
+    logic [3:0] pid;    // the result
+    logic [6:0] age;    // of the result, in microframes
+  } tt_buf_t;
+
+  typedef enum logic [2:0] {
+    StIdle,
+    StWire,     // passed through to usb_ehci_xact
+    StCheck,    // a split: is there a buffer for it?
+    StFill,     // the payload of a start-split goes to the buffer
+    StDeliver,  // that of a result goes to the packet buffer
+    StAnswer
+  } state_e;
+
+  state_e        state_q, state_d;
+  xact_req_t     req_q, req_d;
+  xact_rsp_t     rsp_q, rsp_d;
+  logic          idx_q, idx_d;        // the buffer of the split
+  logic [6:0]    cnt_q, cnt_d;        // bytes read, of which one is on its way
+  tt_buf_t [1:0] bufs_q, bufs_d;
+  logic          newest_q, newest_d;  // the buffer that was taken last
+  logic          run_q, run_d;        // usb_ehci_xact works for us
+  logic          run_idx_q, run_idx_d;
+  logic          run_drop_q, run_drop_d;  // but the port was disabled since
+  logic          hold_q, hold_d;      // what is next doesn't fit into the frame
+
+  // The speed changes only while the port is not enabled, and so nothing is held.
+  logic pass;
+  assign pass = (speed_i == SpeedHigh);
+
+  // Which buffer has the endpoint? A bulk endpoint is one for each direction.
+  logic [1:0] match;
+  always_comb begin
+    for (int unsigned i = 0; i < 2; i++) begin
+      match[i] = (bufs_q[i].state != BufFree) && (bufs_q[i].addr == req_q.addr) &&
+                 (bufs_q[i].endp == req_q.endp) &&
+                 (bufs_q[i].control || bufs_q[i].kind == req_q.kind);
+    end
+  end
+
+  logic refuse, send_data;
+  assign refuse    = !enabled_i || !req_q.split.en || req_q.split.ep_type[0] ||
+                     (req_q.len > MaxAsyncLen);
+  assign send_data = (req_q.kind != XactIn);
+
+  // What runs on the port next: the buffer that was taken first
+  logic run_next, run_start;
+  assign run_next  = (bufs_q[!newest_q].state == BufWaiting) ? !newest_q : newest_q;
+  assign run_start = (bufs_q[run_next].state == BufWaiting) && !run_q && !hold_q && enabled_i &&
+                     (state_q != StCheck);
+
+  // Is the answer on the port one that belongs to the token?
+  logic run_ok;
+  always_comb begin
+    unique case (xrsp_i.pid)
+      PidNak, PidStall:   run_ok = 1'b1;
+      PidAck:             run_ok = (bufs_q[run_idx_q].kind != XactIn);
+      PidData0, PidData1: run_ok = (bufs_q[run_idx_q].kind == XactIn);
+      default:            run_ok = 1'b0;
+    endcase
+    if (xrsp_i.flags != '0) begin
+      run_ok = 1'b0;
+    end
+  end
+
+  always_comb begin
+    state_d      = state_q;
+    req_d        = req_q;
+    rsp_d        = rsp_q;
+    idx_d        = idx_q;
+    cnt_d        = '0;
+    bufs_d       = bufs_q;
+    newest_d     = newest_q;
+    run_d        = run_q;
+    run_idx_d    = run_idx_q;
+    run_drop_d   = run_drop_q || !enabled_i;
+    hold_d       = hold_q && !uframe_i;
+    result_o     = 1'b0;
+    req_ready_o  = 1'b0;
+    rsp_valid_o  = 1'b0;
+    xreq_valid_o = 1'b0;
+    xrsp_ready_o = 1'b0;
+
+    for (int unsigned i = 0; i < 2; i++) begin
+      if (bufs_q[i].state == BufDone && uframe_i) begin
+        bufs_d[i].age = bufs_q[i].age + 7'd1;
+        if (bufs_q[i].age == MaxAge) begin
+          bufs_d[i].state = BufFree;
+        end
+      end
+    end
+
+    /////////////////
+    // On the port //
+    /////////////////
+
+    if (run_start) begin
+      xreq_valid_o = 1'b1;
+      if (xreq_ready_i) begin
+        run_d                  = 1'b1;
+        run_idx_d              = run_next;
+        run_drop_d             = 1'b0;
+        bufs_d[run_next].state = BufRunning;
+      end
+    end
+    if (run_q) begin
+      xrsp_ready_o = 1'b1;
+      if (xrsp_valid_i) begin
+        run_d = 1'b0;
+        if (!run_drop_q && enabled_i) begin
+          if (xrsp_i.flags.not_attempted) begin
+            hold_d                  = 1'b1;
+            bufs_d[run_idx_q].state = BufWaiting;
+          end else if (!run_ok && bufs_q[run_idx_q].tries != MaxTries - 2'd1) begin
+            bufs_d[run_idx_q].tries = bufs_q[run_idx_q].tries + 2'd1;
+            bufs_d[run_idx_q].state = BufWaiting;
+          end else begin
+            result_o                = 1'b1;
+            bufs_d[run_idx_q].state = BufDone;
+            bufs_d[run_idx_q].pid   = run_ok ? xrsp_i.pid : PidStall;
+            bufs_d[run_idx_q].len   = run_ok ? xrsp_i.len[6:0] : '0;
+          end
+        end
+      end
+    end
+
+    ////////////
+    // Splits //
+    ////////////
+
+    unique case (state_q)
+      StIdle: begin
+        req_d = req_i;
+        if (pass) begin
+          xreq_valid_o = req_valid_i;
+          req_ready_o  = xreq_ready_i;
+          if (req_valid_i && xreq_ready_i) begin
+            state_d = StWire;
+          end
+        end else begin
+          req_ready_o = 1'b1;
+          if (req_valid_i) begin
+            state_d = StCheck;
+          end
+        end
+      end
+
+      StWire: begin
+        rsp_valid_o  = xrsp_valid_i;
+        xrsp_ready_o = rsp_ready_i;
+        if (xrsp_valid_i && rsp_ready_i) begin
+          state_d = StIdle;
+        end
+      end
+
+      StCheck: begin
+        rsp_d   = '0;
+        state_d = StAnswer;
+        if (refuse) begin
+          rsp_d.flags.aborted = 1'b1;
+        end else if (req_q.split.complete) begin
+          idx_d = match[1];
+          if (match == '0) begin
+            rsp_d.pid = PidStall;
+          end else if (bufs_q[idx_d].state != BufDone) begin
+            rsp_d.pid = PidNyet;
+          end else begin
+            rsp_d.pid           = bufs_q[idx_d].pid;
+            rsp_d.len           = 11'(bufs_q[idx_d].len);
+            bufs_d[idx_d].state = BufFree;
+            if (bufs_q[idx_d].len != '0) begin
+              state_d = StDeliver;
+            end
+          end
+        end else begin
+          // The endpoint's buffer, also if software has given up what is in it, or else a free one
+          idx_d = (match != '0) ? match[1] : (bufs_q[0].state != BufFree);
+          if (bufs_q[idx_d].state == BufRunning || (match == '0 && bufs_q[idx_d].state != BufFree))
+          begin
+            rsp_d.pid = PidNak;
+          end else begin
+            rsp_d.pid     = PidAck;
+            newest_d      = idx_d;
+            bufs_d[idx_d] = '{state:   BufWaiting,
+                              kind:    req_q.kind,
+                              addr:    req_q.addr,
+                              endp:    req_q.endp,
+                              control: (req_q.split.ep_type == 2'd0),
+                              low:     req_q.split.s,
+                              data1:   req_q.data1,
+                              len:     req_q.len[6:0],
+                              tries:   '0,
+                              pid:     '0,
+                              age:     '0};
+            if (send_data && req_q.len != '0) begin
+              bufs_d[idx_d].state = BufFilling;
+              state_d             = StFill;
+            end
+          end
+        end
+      end
+
+      // The memory gives the byte in the cycle after its address.
+      StFill: begin
+        cnt_d = cnt_q + 7'd1;
+        if (cnt_q == req_q.len[6:0]) begin
+          bufs_d[idx_q].state = BufWaiting;
+          state_d             = StAnswer;
+        end
+      end
+
+      StDeliver: begin
+        cnt_d = cnt_q + 7'd1;
+        if (cnt_q == rsp_q.len[6:0]) begin
+          state_d = StAnswer;
+        end
+      end
+
+      StAnswer: begin
+        rsp_valid_o = 1'b1;
+        if (rsp_ready_i) begin
+          state_d = StIdle;
+        end
+      end
+
+      default: state_d = StIdle;
+    endcase
+
+    if (!enabled_i) begin
+      for (int unsigned i = 0; i < 2; i++) begin
+        bufs_d[i].state = BufFree;
+      end
+    end
+  end
+
+  assign rsp_o = (state_q == StWire) ? xrsp_i : rsp_q;
+
+  always_comb begin
+    xreq_o = req_i;
+    if (!pass) begin
+      xreq_o             = '0;
+      xreq_o.kind        = bufs_q[run_next].kind;
+      xreq_o.addr        = bufs_q[run_next].addr;
+      xreq_o.endp        = bufs_q[run_next].endp;
+      xreq_o.data1       = bufs_q[run_next].data1;
+      xreq_o.len         = 11'(bufs_q[run_next].len);
+      xreq_o.low_on_full = bufs_q[run_next].low && (speed_i == SpeedFull);
+    end
+  end
+
+  ////////////
+  // Memory //
+  ////////////
+
+  // Port a is for usb_ehci_xact, and port b for the copies from and to the packet buffer. What a
+  // transaction from before the port was disabled still receives may have a new owner's place.
+  logic       copy_we;
+  logic [6:0] copy_addr, xact_addr;
+  logic [7:0] copy_rdata, xact_rdata;
+  logic [5:0] cnt_before;  // the byte that the memory gives now
+
+  assign cnt_before = cnt_q[5:0] - 6'd1;
+  assign copy_we    = (state_q == StFill) && (cnt_q != '0);
+  assign copy_addr  = {idx_q, copy_we ? cnt_before : cnt_q[5:0]};
+  assign xact_addr  = {run_idx_q, xbuf_we_i ? xbuf_waddr_i[5:0] : xbuf_raddr_i[5:0]};
+
+  prim_ram_2p #(
+    .Width          (8),
+    .Depth          (128),
+    .DataBitsPerMask(8)
+  ) u_ram (
+    .clk_a_i  (clk_i),
+    .clk_b_i  (clk_i),
+    .a_req_i  (1'b1),
+    .a_write_i(xbuf_we_i && !run_drop_q),
+    .a_addr_i (xact_addr),
+    .a_wdata_i(xbuf_wdata_i),
+    .a_wmask_i('1),
+    .a_rdata_o(xact_rdata),
+    .b_req_i  (1'b1),
+    .b_write_i(copy_we),
+    .b_addr_i (copy_addr),
+    .b_wdata_i(buf_rdata_i),
+    .b_wmask_i('1),
+    .b_rdata_o(copy_rdata),
+    .cfg_i    (prim_ram_2p_pkg::RAM_2P_CFG_DEFAULT),
+    .cfg_rsp_o()
+  );
+
+  assign xbuf_rdata_o = run_q ? xact_rdata : buf_rdata_i;
+
+  always_comb begin
+    if (state_q == StWire) begin
+      buf_raddr_o = xbuf_raddr_i;
+      buf_we_o    = xbuf_we_i;
+      buf_waddr_o = xbuf_waddr_i;
+      buf_wdata_o = xbuf_wdata_i;
+    end else begin
+      buf_raddr_o = {req_q.slot, 3'd0, cnt_q};
+      buf_we_o    = (state_q == StDeliver) && (cnt_q != '0);
+      buf_waddr_o = {req_q.slot, 4'd0, cnt_before};
+      buf_wdata_o = copy_rdata;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      state_q    <= StIdle;
+      req_q      <= '0;
+      rsp_q      <= '0;
+      idx_q      <= 1'b0;
+      cnt_q      <= '0;
+      bufs_q     <= '0;
+      newest_q   <= 1'b0;
+      run_q      <= 1'b0;
+      run_idx_q  <= 1'b0;
+      run_drop_q <= 1'b0;
+      hold_q     <= 1'b0;
+    end else begin
+      state_q    <= state_d;
+      req_q      <= req_d;
+      rsp_q      <= rsp_d;
+      idx_q      <= idx_d;
+      cnt_q      <= cnt_d;
+      bufs_q     <= bufs_d;
+      newest_q   <= newest_d;
+      run_q      <= run_d;
+      run_idx_q  <= run_idx_d;
+      run_drop_q <= run_drop_d;
+      hold_q     <= hold_d;
+    end
+  end
+
+  `ASSERT(OneMatch_A, state_q == StCheck |-> $onehot0(match))
+
+endmodule
