@@ -502,6 +502,7 @@ It is not built into the hardware: firmware provides it.
 - **One address, 0x00 to 0xFF:** ULPI's command byte has a 6-bit address, and 0x2F in it is an escape to an extended access whose 8-bit address follows.
   DWC3 makes software choose (`ADDR` = 0x2F with the address in a second field); here the adapter chooses: immediate access for 0x00 to 0x3F, extended for 0x40 to 0xFF.
   Extended 0x00 to 0x3F are the same registers as immediate ones, so nothing is lost, and a PHY without extended registers still works for the immediate range.
+  The exception is address 0x2F, which the adapter reaches with an extended access, because as an immediate address it is the escape itself.
   The TUSB1210's tuning is at 0x80.
 - **When:** the adapter serves an access only while its port is idle between transactions, as it does its own register writes.
   With the PHY's clock stopped (reset, low power mode or no power) the access ends at once with `ERR` = `NO_CLOCK`: it does not wake the PHY as ChipIdea's ULPI viewport can, since tuning is written while the port is powered and awake, and an access the PHY does not complete ends with `ERR` = `TIMEOUT`, so software never waits for ever.

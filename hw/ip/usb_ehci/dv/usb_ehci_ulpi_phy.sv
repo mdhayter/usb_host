@@ -5,10 +5,11 @@
 // Model for the unit tests: the bus side of a ULPI 1.1 PHY. It turns the ULPI bus back into UTMI+,
 // for the PHY and device of usb_ehci_utmi_device behind it.
 //
-// Modelled: the registers with their reset values of ULPI 1.1, reads and writes of them, the Reset
+// Modelled: the registers with their reset values of ULPI 1.1, reads and writes of them with the
+// immediate and the extended address (0x00 to 0x3f are the same registers in both), the Reset
 // bit, RX CMDs on every change of the line state and, if enabled, of VBUS and HostDisconnect, the
 // TXCMDs with and without identifier, and received packets, with DIR taken for them or already
-// high. Not modelled: low power mode, the serial modes, and the extended registers.
+// high. Not modelled: low power mode and the serial modes.
 //
 // The test can make the PHY interrupt at random (noise_i), break off a packet (break_i), or answer
 // nothing (dead_i). It checks errors_o: what the link did against ULPI's rules.
@@ -41,13 +42,15 @@ module usb_ehci_ulpi_phy
 );
 
   typedef enum logic [3:0] {
-    PhIdle, PhNoPid, PhTx, PhWrite, PhWriteData, PhWriteStp, PhRead, PhReadTurn, PhReadData,
-    PhTurn, PhDrive, PhBack, PhReset
+    PhIdle, PhNoPid, PhTx, PhExt, PhExtAddr, PhWrite, PhWriteData, PhWriteStp, PhRead, PhReadTurn,
+    PhReadData, PhTurn, PhDrive, PhBack, PhReset
   } state_e;
 
   state_e          state;
-  logic [7:0]      regs [64];
-  logic [5:0]      addr;
+  logic [7:0]      regs [256];
+  logic [7:0]      addr;
+  logic            ext_write;
+  logic            ext_last;  // the last command had an extended address; for the test to read
   logic [7:0]      wdata;
   logic [5:0]      reset_cnt;
   logic            starting;  // the first byte of a packet, in either direction
@@ -61,8 +64,8 @@ module usb_ehci_ulpi_phy
   int unsigned     since_stp;        // cycles since the STP of a packet
   logic [7:0]      func, otg;
 
-  assign func = regs[UlpiRegFuncCtrl];
-  assign otg  = regs[UlpiRegOtgCtrl];
+  assign func = regs[8'(UlpiRegFuncCtrl)];
+  assign otg  = regs[8'(UlpiRegOtgCtrl)];
   always_comb begin
     utmi_req_o             = '0;
     utmi_req_o.xcvr_select = xcvr_select_e'(func[1:0]);
@@ -97,8 +100,8 @@ module usb_ehci_ulpi_phy
 
   // Whether a change of the RX CMD is one to report
   function automatic logic enabled(logic now, logic last, logic [2:0] bit_idx);
-    return (now && !last && regs[UlpiRegIntEnRise][bit_idx]) ||
-           (!now && last && regs[UlpiRegIntEnFall][bit_idx]);
+    return (now && !last && regs[8'(UlpiRegIntEnRise)][bit_idx]) ||
+           (!now && last && regs[8'(UlpiRegIntEnFall)][bit_idx]);
   endfunction
   assign rx_pend = !sent_valid || rx_cmd[1:0] != sent_cmd[1:0] ||
                    enabled(rx_cmd[3:2] == VbusStateValid, sent_cmd[3:2] == VbusStateValid, 3'd1) ||
@@ -113,7 +116,7 @@ module usb_ehci_ulpi_phy
     ulpi_data_o = 8'hff;  // what nobody should look at
     unique case (state)
       PhIdle:     ulpi_nxt_o = (late_nxt != '0);
-      PhNoPid, PhWrite, PhWriteData, PhRead: ulpi_nxt_o = 1'b1;
+      PhNoPid, PhExt, PhExtAddr, PhWrite, PhWriteData, PhRead: ulpi_nxt_o = 1'b1;
       PhTx:       ulpi_nxt_o = utmi_rsp_i.tx_ready;
       PhTurn:     ulpi_nxt_o = starting;
       PhReadData: ulpi_data_o = regs[addr];
@@ -131,18 +134,18 @@ module usb_ehci_ulpi_phy
   endtask
 
   // The register that a write to an address changes, and to what
-  task automatic write_reg(logic [5:0] a, logic [7:0] value);
-    logic [5:0] base;
+  task automatic write_reg(logic [7:0] a, logic [7:0] value);
+    logic [7:0] base;
     logic [7:0] result;
     base   = a;
     result = value;
-    if (a >= 6'h04 && a <= 6'h12) begin
-      base = a - ((a - 6'h04) % 6'd3);
-      if (a - base == 6'd1) result = regs[base] | value;
-      if (a - base == 6'd2) result = regs[base] & ~value;
+    if (a >= 8'h04 && a <= 8'h12) begin
+      base = a - ((a - 8'h04) % 8'd3);
+      if (a - base == 8'd1) result = regs[base] | value;
+      if (a - base == 8'd2) result = regs[base] & ~value;
     end
     regs[base] <= result;
-    if (base == UlpiRegFuncCtrl && result[5]) begin
+    if (base == {2'b00, UlpiRegFuncCtrl} && result[5]) begin
       regs[base][5] <= 1'b0;
       reset_cnt     <= '0;
       state         <= PhReset;
@@ -154,10 +157,10 @@ module usb_ehci_ulpi_phy
     if (!rst_ni) begin
       state         <= PhIdle;
       foreach (regs[i]) regs[i] <= '0;
-      regs[UlpiRegFuncCtrl]  <= 8'h41;
-      regs[UlpiRegOtgCtrl]   <= 8'h06;
-      regs[UlpiRegIntEnRise] <= 8'h1f;
-      regs[UlpiRegIntEnFall] <= 8'h1f;
+      regs[8'(UlpiRegFuncCtrl)]  <= 8'h41;
+      regs[8'(UlpiRegOtgCtrl)]   <= 8'h06;
+      regs[8'(UlpiRegIntEnRise)] <= 8'h1f;
+      regs[8'(UlpiRegIntEnFall)] <= 8'h1f;
       addr          <= '0;
       wdata         <= '0;
       reset_cnt     <= '0;
@@ -174,6 +177,8 @@ module usb_ehci_ulpi_phy
       resets_o      <= 0;
       rx_cmds_o     <= 0;
       interrupted_o <= 0;
+      ext_write     <= 1'b0;
+      ext_last      <= 1'b0;
       errors_o      <= 0;
     end else begin
       rx_q  <= utmi_rsp_i;
@@ -205,8 +210,13 @@ module usb_ehci_ulpi_phy
               interrupted_o <= interrupted_o + 1;
             end
           end else if (ulpi_data_oe_i && !ulpi_stp_i && ulpi_data_i != TxCmdNoop) begin
-            addr <= ulpi_data_i[5:0];
-            if (ulpi_data_i[7:6] == TxCmdRegWrite) begin
+            addr      <= {2'b00, ulpi_data_i[5:0]};
+            ext_write <= (ulpi_data_i[7:6] == TxCmdRegWrite);
+            ext_last  <= 1'b0;
+            if (ulpi_data_i inside {{TxCmdRegWrite, UlpiRegExtended},
+                                    {TxCmdRegRead, UlpiRegExtended}}) begin
+              state <= PhExt;
+            end else if (ulpi_data_i[7:6] == TxCmdRegWrite) begin
               state <= PhWrite;
             end else if (ulpi_data_i[7:6] == TxCmdRegRead) begin
               state <= PhRead;
@@ -246,6 +256,13 @@ module usb_ehci_ulpi_phy
             state    <= PhTurn;
             starting <= 1'b0;
           end
+        end
+
+        PhExt: state <= PhExtAddr;
+        PhExtAddr: begin
+          addr     <= ulpi_data_i;
+          ext_last <= 1'b1;
+          state    <= ext_write ? PhWriteData : PhReadTurn;
         end
 
         PhWrite: state <= PhWriteData;
@@ -311,7 +328,7 @@ module usb_ehci_ulpi_phy
 
       // A received packet interrupts whatever else goes on, but not one that the link sends.
       if (utmi_rsp_i.rx_active && !dead_i &&
-          state inside {PhNoPid, PhWrite, PhWriteData, PhWriteStp, PhBack}) begin
+          state inside {PhNoPid, PhExt, PhExtAddr, PhWrite, PhWriteData, PhWriteStp, PhBack}) begin
         state    <= PhTurn;
         starting <= 1'b1;
         deep     <= ($urandom_range(1) == 0);
@@ -320,7 +337,7 @@ module usb_ehci_ulpi_phy
   end
 
   logic unused_bits;
-  assign unused_bits = ^{sent_cmd[7:6], rx.tx_ready, rx.line_state, rx.host_disconnect,
+  assign unused_bits = ^{ext_last, sent_cmd[7:6], rx.tx_ready, rx.line_state, rx.host_disconnect,
                          rx.vbus_valid, rx.serial_rx_dp, rx.serial_rx_dm, rx.serial_rx_d,
                          rx.tx_lost, func[7], func[5], otg[7:6], otg[4:3], otg[0]};
 

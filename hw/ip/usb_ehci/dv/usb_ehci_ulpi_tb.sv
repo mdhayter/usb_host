@@ -16,7 +16,6 @@ module usb_ehci_ulpi_tb;
 
   localparam int unsigned NumPackets = 60;
   // A register that the adapter leaves alone
-  localparam logic [5:0] ScratchReg = 6'h16;
 
   logic        clk;
   logic        rst_n = 1'b0;
@@ -24,7 +23,7 @@ module usb_ehci_ulpi_tb;
   utmi_rsp_t   rsp, phy_rsp;
   logic        reg_req = 1'b0;
   logic        reg_we = 1'b0;
-  logic [5:0]  reg_addr = '0;
+  logic [7:0]  reg_addr = '0;
   logic [7:0]  reg_wdata = '0;
   logic        reg_done;
   logic [7:0]  reg_rdata;
@@ -145,9 +144,9 @@ module usb_ehci_ulpi_tb;
     return phy_req.xcvr_select == req.xcvr_select && phy_req.term_select == req.term_select &&
            phy_req.op_mode == req.op_mode && phy_req.dp_pulldown == req.dp_pulldown &&
            phy_req.dm_pulldown == req.dm_pulldown && phy_req.suspend_n == req.suspend_n &&
-           phy_req.drv_vbus == req.drv_vbus && u_phy.regs[UlpiRegOtgCtrl][6] == req.drv_vbus &&
-           u_phy.regs[UlpiRegIfcCtrl] == 8'h08 && u_phy.regs[UlpiRegIntEnRise] == 8'h03 &&
-           u_phy.regs[UlpiRegIntEnFall] == 8'h03;
+           phy_req.drv_vbus == req.drv_vbus && u_phy.regs[8'(UlpiRegOtgCtrl)][6] == req.drv_vbus &&
+           u_phy.regs[8'(UlpiRegIfcCtrl)] == 8'h08 && u_phy.regs[8'(UlpiRegIntEnRise)] == 8'h03 &&
+           u_phy.regs[8'(UlpiRegIntEnFall)] == 8'h03;
   endfunction
 
   // Gap after the last packet on the line
@@ -292,14 +291,20 @@ module usb_ehci_ulpi_tb;
     check(rsp.line_state == phy_rsp.line_state, "line state after the reset");
   endtask
 
-  // Other register accesses, while the rest goes on
+  // Other register accesses, while the rest goes on: the scratch register, the vendor's registers
+  // from 0x30, and the extended ones. The address 0x2f is the command for those.
   initial begin
-    logic [7:0] value;
+    logic [7:0] value, addr;
     forever begin
       repeat ($urandom_range(100, 1)) @(negedge clk);
       if (access_en) begin
         value     = 8'($urandom);
-        reg_addr  = ScratchReg;
+        unique case ($urandom_range(3))
+          0:       addr = 8'h16;
+          1:       addr = 8'($urandom_range(8'h3f, 8'h2f));
+          default: addr = 8'($urandom_range(8'hff, 8'h40));
+        endcase
+        reg_addr  = addr;
         reg_wdata = value;
         for (int unsigned write = 2; write > 0; write--) begin
           reg_we  = (write == 2);
@@ -308,6 +313,8 @@ module usb_ehci_ulpi_tb;
           reg_req = 1'b0;
           while (!reg_done) @(negedge clk);
           accesses++;
+          check(u_phy.addr == addr && u_phy.ext_last == (addr >= 8'h40 || addr == 8'h2f),
+                $sformatf("the register reached: 0x%x, not 0x%x", u_phy.addr, addr));
         end
         check(reg_rdata == value, "a register reads back what was written");
       end

@@ -137,6 +137,7 @@ package usb_ehci_pkg;
   // And those that it reads
   parameter logic [5:0] UlpiRegIntStatus = 6'h13;
   parameter logic [5:0] UlpiRegDebug     = 6'h15;
+  parameter logic [5:0] UlpiRegExtended  = 6'h2f;  // the register's address follows
 
   // What the adapter must know about a ULPI PHY. Each is named for what the PHY does.
   typedef struct packed {

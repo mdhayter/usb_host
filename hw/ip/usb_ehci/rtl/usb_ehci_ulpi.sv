@@ -65,11 +65,12 @@ module usb_ehci_ulpi
   output utmi_rsp_t   utmi_rsp_o,
 
   // Access to the PHY's other registers: a pulse on reg_req_i, answered by a pulse on reg_done_o.
+  // Addresses from 0x40 are ULPI's extended registers.
   // An access that the PHY interrupts is tried again. Writes to the registers above are not
   // allowed.
   input  logic        reg_req_i,
   input  logic        reg_we_i,
-  input  logic [5:0]  reg_addr_i,
+  input  logic [7:0]  reg_addr_i,
   input  logic [7:0]  reg_wdata_i,
   output logic        reg_done_o,
   output logic [7:0]  reg_rdata_o,
@@ -86,6 +87,7 @@ module usb_ehci_ulpi
   typedef enum logic [3:0] {
     StIdle,
     StRegCmd,
+    StRegExt,
     StRegData,
     StReadWait,
     StPhyReset,
@@ -217,7 +219,7 @@ module usb_ehci_ulpi
   // The access asked for by reg_req_i, kept until it is done so that it can be tried again
   logic        reg_pend_q, reg_pend_d;
   logic        reg_we_q, reg_we_d;
-  logic [5:0]  reg_addr_q, reg_addr_d;
+  logic [7:0]  reg_addr_q, reg_addr_d;
   logic [7:0]  reg_wdata_q, reg_wdata_d;
   logic [7:0]  reg_rdata_q, reg_rdata_d;
   logic        reg_done_q, reg_done_d;
@@ -235,6 +237,11 @@ module usb_ehci_ulpi
   // changed: the line state in the Debug register, and VBUS in USB Interrupt Status
   logic        line_pend_q, line_pend_d;
   logic        vbus_pend_q, vbus_pend_d;
+
+  // This access needs the extended command, which the address follows. So does 0x2f, which is that
+  // command and not a register: as an immediate address it would leave the PHY waiting.
+  logic reg_ext;
+  assign reg_ext = (reg_addr_q[7:6] != 2'd0) || (reg_addr_q[5:0] == UlpiRegExtended);
 
   // The adapter may start only when it owns the bus and no turnaround is pending.
   logic bus_free, raw, tx_start;
@@ -330,9 +337,9 @@ module usb_ehci_ulpi
           end else if (reg_pend_q) begin
             acc_kind_d  = AccReg;
             acc_we_d    = reg_we_q;
-            acc_addr_d  = reg_addr_q;
+            acc_addr_d  = reg_ext ? UlpiRegExtended : reg_addr_q[5:0];
             acc_wdata_d = reg_wdata_q;
-            data_out_d  = {reg_we_q ? TxCmdRegWrite : TxCmdRegRead, reg_addr_q};
+            data_out_d  = {reg_we_q ? TxCmdRegWrite : TxCmdRegRead, acc_addr_d};
             state_d     = StRegCmd;
           end else if (serial_want) begin
             acc_kind_d  = AccSerial;
@@ -349,12 +356,16 @@ module usb_ehci_ulpi
         end
       end
 
-      // The register command is on the bus until the PHY takes it
-      StRegCmd: begin
+      // The register command, and for an extended register then its address, is on the bus until
+      // the PHY takes it
+      StRegCmd, StRegExt: begin
         if (ulpi_dir_i) begin
           state_d = StIdle;  // the PHY took the bus: try again
         end else if (ulpi_nxt_i) begin
-          if (acc_we_q) begin
+          if (state_q == StRegCmd && acc_kind_q == AccReg && reg_ext) begin
+            data_out_d = reg_addr_q;
+            state_d    = StRegExt;
+          end else if (acc_we_q) begin
             data_out_d = acc_wdata_q;
             state_d    = StRegData;
           end else begin

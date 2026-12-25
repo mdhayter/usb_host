@@ -74,7 +74,7 @@ module ulpi_link (
     .utmi_rsp_o    (utmi_rsp),
     .reg_req_i     (reg_req && !ctrl_write),
     .reg_we_i      (reg_we),
-    .reg_addr_i    (reg_addr),
+    .reg_addr_i    ({2'b00, reg_addr}),
     .reg_wdata_i   (reg_wdata),
     .reg_done_o    (adapter_done),
     .reg_rdata_o   (reg_rdata),

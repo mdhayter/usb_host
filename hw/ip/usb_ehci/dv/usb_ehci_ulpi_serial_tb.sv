@@ -27,7 +27,7 @@ module usb_ehci_ulpi_serial_tb;
   utmi_rsp_t   rsp;
   logic        reg_req = 1'b0;
   logic        reg_we = 1'b0;
-  logic [5:0]  reg_addr = '0;
+  logic [7:0]  reg_addr = '0;
   logic [7:0]  reg_wdata = '0;
   logic        reg_done;
   logic [7:0]  reg_rdata;
@@ -247,7 +247,7 @@ module usb_ehci_ulpi_serial_tb;
     dev_drive = 1'b0;
   endtask
 
-  task automatic access(logic we, logic [5:0] addr, logic [7:0] wdata);
+  task automatic access(logic we, logic [7:0] addr, logic [7:0] wdata);
     int unsigned waited;
     waited    = 0;
     reg_we    = we;
@@ -314,9 +314,9 @@ module usb_ehci_ulpi_serial_tb;
     req.drv_vbus = 1'b1;
     repeat (200) @(negedge clk);
     check(cpen && rsp.vbus_valid, "VBUS on, from the CPEN pin");
-    access(1'b0, 6'h00, 8'h00);
+    access(1'b0, 8'h00, 8'h00);
     check(reg_rdata == 8'h51, "vendor ID, low");
-    access(1'b0, 6'h01, 8'h00);
+    access(1'b0, 8'h01, 8'h00);
     check(reg_rdata == 8'h04, "vendor ID, high");
     attach = 1'b1;
     repeat (20) @(negedge clk);
@@ -344,14 +344,14 @@ module usb_ehci_ulpi_serial_tb;
         companion_send($urandom_range(40, 1));
         begin
           repeat ($urandom_range(20, 1)) @(negedge clk);
-          access(1'b1, 6'h16, value);
+          access(1'b1, 8'h16, value);
         end
       join
       idle_check = (rsp.line_state == LineStateJ);
       repeat (MaxAway) @(negedge clk);
       idle_check = 1'b1;
       if ($urandom_range(1) == 1) abort_req++;
-      access(1'b0, 6'h16, 8'h00);
+      access(1'b0, 8'h16, 8'h00);
       check(reg_rdata == value, "a register reads back what was written");
       repeat (MaxAway) @(negedge clk);
       idle_check = 1'b0;
@@ -397,7 +397,7 @@ module usb_ehci_ulpi_serial_tb;
     // VBUS changes just as the PHY enters the serial mode, so that INT is high from the start.
     repeat (10) begin
       fork
-        access(1'b1, 6'h16, 8'h00);
+        access(1'b1, 8'h16, 8'h00);
         begin
           while (u_phy.state_q != u_phy.MSerEnter) @(negedge clk);
           vbus_fault = !vbus_fault;
@@ -422,7 +422,7 @@ module usb_ehci_ulpi_serial_tb;
       idle_check = (rx_cmd_len == 1);
       rx_cmds_wanted++;
       fork
-        access(1'b1, 6'h16, 8'h00);
+        access(1'b1, 8'h16, 8'h00);
         begin
           // VBUS changes too late for the last look at it, and too early for INT.
           while (u_phy.state_d != u_phy.MSerEnter) @(negedge clk);
