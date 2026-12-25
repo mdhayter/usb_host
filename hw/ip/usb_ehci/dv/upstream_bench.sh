@@ -13,7 +13,8 @@
 # Fetches the testbench at the imported commit, and LiteX, into build/. Needs git, Python with venv,
 # Icarus Verilog (iverilog and vvp in PATH), and a Pavona checkout for its assertion macros: PAVONA
 # names it (default: ../pavona, next to this repository). A failed assertion fails the run. The unit
-# tests can't check them, since Pavona's macros are empty in Verilator.
+# tests can't check them, since Pavona's macros are empty in Verilator. Icarus Verilog has no
+# concurrent assertions, so those of the initial values are the ones checked.
 set -euo pipefail
 
 die() {
@@ -76,8 +77,9 @@ simulate() {
   # The testbench reads the memories' contents from its directory.
   cp -r "$soc" "$dir"
   cd "$dir"
-  # -s: without it, the modules in rtl/ that the bench doesn't use would be tops too.
-  iverilog -g2012 -s tb_host_bench -I . -I "$prim_rtl" -o bench.vvp "$bench/tb_host_bench.v" \
+  # -gsupported-assertions: skip the concurrent ones. -s: without it, the modules in rtl/ that the
+  # bench doesn't use would be tops too.
+  iverilog -g2012 -gsupported-assertions -s tb_host_bench -I . -I "$prim_rtl" -o bench.vvp "$bench/tb_host_bench.v" \
     "$bench/ulpi_phy_model.v" top.v "$@" > build.log 2>&1 || {
     cat build.log
     return 1

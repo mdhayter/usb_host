@@ -2,15 +2,16 @@ CAPI=2:
 # Copyright Mark Hayter.
 # Licensed under the Apache License, Version 2.0, see LICENSE for details.
 # SPDX-License-Identifier: Apache-2.0
-name: "lowrisc:dv:usb_ehci_tx_arb_tb"
-description: "Comparison of usb_ehci_tx_arb with the imported usb_tx_mux (run.sh)"
+name: "lowrisc:dv:usb_ehci_link_tb"
+description: "Test of usb_ehci_link (run.sh)"
 filesets:
   files_dv:
     depend:
+      - lowrisc:dv:usb_ehci_utmi_device
       - lowrisc:ip:usb_ehci
-      - elixir_hls:ip:usb_host
+      - lowrisc:ip:usb_ehci_pkg
     files:
-      - usb_ehci_tx_arb_tb.sv
+      - usb_ehci_link_tb.sv
     file_type: systemVerilogSource
 
   files_verilator_waiver:
@@ -23,7 +24,7 @@ targets:
     filesets:
       - tool_verilator ? (files_verilator_waiver)
       - files_dv
-    toplevel: usb_ehci_tx_arb_tb
+    toplevel: usb_ehci_link_tb
 
   # run.sh and lint.sh use this target's file list.
   sim:

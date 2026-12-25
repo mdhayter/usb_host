@@ -15,8 +15,8 @@ filesets:
     files:
       - rtl/usb_ehci_chirp.sv
       - rtl/usb_ehci_frame_timer.sv
+      - rtl/usb_ehci_link.sv
       - rtl/usb_ehci_phy_mon.sv
-      - rtl/usb_ehci_tx_arb.sv
       - rtl/usb_ehci_ulpi.sv
       - rtl/usb_ehci_xact.sv
     file_type: systemVerilogSource
@@ -36,7 +36,7 @@ targets:
   sim:
     <<: *default_target
     default_tool: verilator
-    toplevel: usb_ehci_tx_arb
+    toplevel: usb_ehci_link
     tools:
       verilator:
         mode: lint-only

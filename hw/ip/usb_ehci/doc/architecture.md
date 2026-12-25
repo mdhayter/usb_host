@@ -313,8 +313,13 @@ A request that does not fit is returned as not attempted, and the schedule engin
 
 ## Link and frame timer
 
-The link is the client side of UTMI+ for one port: it sends a packet as a sequence of bytes with the PID first, receives packets with their status, and turns UTMI+ `LineState` and `HostDisconnect` into events for port control.
-A transmit arbiter shares it between the chirp sequencer, the SOF generator and the transaction engine, at packet boundaries only, in that order of priority.
+The link (`usb_ehci_link`) is the client side of UTMI+ for one port: it sends a packet as a sequence of bytes with the PID first, and receives packets with their status.
+It shares the transmitter between the chirp, the SOF generator and the transaction engine, at packet boundaries only, in that order of priority.
+
+- **Gaps:** the link keeps the time between packets that USB 2.0 asks for (section 7.1.18), from what it sees on the line: high speed after its own packet and after a received one, full speed, and low speed, also for low-speed packets on a full-speed bus.
+- **The end of a packet** at full and low speed is the SE0 and the idle state after it, on `LineState`; at high speed it is a fixed time after the last byte.
+  A line that doesn't get there within 4096 cycles, or is not idle when a packet should start, aborts the packet, so a device that is unplugged can't hold up its source.
+- **Received while sending:** a PHY may return the packet that it sends; the link drops what comes in then.
 
 The frame timer counts microframes (7500 `clk_usb_i` cycles each), generates the SOF token at the start of each one with the frame number from `FRINDEX[13:3]`, and gives the scheduler the time left in the microframe.
 It runs whenever the controller runs, so `FRINDEX` advances only then, as EHCI requires.
@@ -549,7 +554,7 @@ The plan for each file:
 | `usb_hs_chirp.v` | `usb_ehci_chirp` (rewritten), then port control's reset and chirp sequencer | Started by `PORTSC.PR`, timed in hardware rather than armed by software |
 | `usb_sof.v` | `usb_ehci_frame_timer` (rewritten) | Frame number from `FRINDEX`; microframe budget for the scheduler |
 | `usb_xact.v` | `usb_ehci_xact` (rewritten), the transaction engine | Requests from the scheduler FIFO, data from the packet buffer slots, no fixed guard window |
-| `usb_tx_mux.v` | `usb_ehci_tx_arb` (transmit arbiter; rewritten) | None |
+| `usb_tx_mux.v` | Part of `usb_ehci_link` | The link chooses the next source itself, as the choice must not change once the PHY has the first byte |
 | `usb_xact_arb.v`, `usb_bufs.v`, `usb_bulk_in.v` | Not used | Reference only |
 
 ### Where the code lives
