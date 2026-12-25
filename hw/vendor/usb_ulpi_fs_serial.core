@@ -1,0 +1,24 @@
+CAPI=2:
+# Copyright Mark Hayter.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+name: "lowrisc:dv:ulpi_phy_model"
+description: "Imported model of the TUSB1210 ULPI PHY, for usb_ehci's tests"
+filesets:
+  files_dv:
+    files:
+      - usb_ulpi_fs_serial/rtl/usb_ulpi_pkg.sv
+      - usb_ulpi_fs_serial/dv/ulpi_tusb1210_model_pkg.sv
+      - usb_ulpi_fs_serial/dv/ulpi_phy_model.sv
+    file_type: systemVerilogSource
+
+  files_verilator_waiver:
+    files:
+      - lint/usb_ulpi_fs_serial.vlt
+    file_type: vlt
+
+targets:
+  default:
+    filesets:
+      - tool_verilator ? (files_verilator_waiver)
+      - files_dv

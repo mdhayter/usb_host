@@ -7,6 +7,7 @@ These and the other relative links into Pavona's `doc/` and `util/` resolve once
 
 Currently vendored under `hw/vendor/`:
 - [`elixir_hls_usb_host`](#elixir_hls_usb_host): the hand-written high-speed USB host link and transaction layer from elixir-hls.
+- [`usb_ulpi_fs_serial`](#usb_ulpi_fs_serial): a behavioural model of the TUSB1210 ULPI PHY, for tests.
 
 [repository conventions for vendoring]: ../../doc/contributing/hw/vendor.md
 [documentation on the vendoring tool]: ../../util/doc/vendor.md
@@ -61,3 +62,19 @@ The plan in [the `usb_ehci` architecture](../ip/usb_ehci/doc/architecture.md#sta
 They are not patched here: the changes are a rewrite, and the hand-written upstream files are no longer developed (see [why not patches](../ip/usb_ehci/doc/architecture.md#why-not-patches-in-the-vendor-area)).
 This directory stays unmodified, apart from its SPDX headers, as the reference the rewrite is checked against.
 `elixir_hls_usb_host.core` gives the files to the tests that compare a rewritten module with the original.
+
+## `usb_ulpi_fs_serial`
+
+### What it is
+
+A behavioural model of TI's TUSB1210 ULPI PHY, for tests only: its start-up, clock and reset, the immediate registers, RX CMDs, VBUS and `CPEN`, and the 6-pin full- and low-speed serial mode with the USB line behind it.
+It does not model packets in synchronous mode; `usb_ehci`'s own model does that (`hw/ip/usb_ehci/dv/usb_ehci_ulpi_phy.sv`).
+
+### Where it comes from
+
+- Repository: <https://github.com/mdhayter/usb-ulpi-fs-serial>, directory `hw/ip/usb_ulpi_fs_serial`, a bridge from full-speed USB controllers to a ULPI PHY. The revision is in `usb_ulpi_fs_serial.lock.hjson`.
+- Author: Mark Hayter. Licence: Apache-2.0, with a header in each file.
+- Only the PHY model and the package of ULPI registers that it uses are taken, not the bridge.
+
+`usb_ulpi_fs_serial.core` gives the files to `usb_ehci`'s tests.
+The files are not patched: changes are made in their own repository.

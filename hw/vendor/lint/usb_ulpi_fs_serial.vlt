@@ -1,0 +1,11 @@
+// Copyright Mark Hayter.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+//
+// The imported files are kept as they are, so their warnings are not of interest.
+
+`verilator_config
+
+lint_off -file "*/usb_ulpi_fs_serial/*"
+// The model has a timescale, and Verilator then asks for one in every file.
+lint_off -rule TIMESCALEMOD

@@ -1,0 +1,23 @@
+// Copyright Mark Hayter.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+//
+// The TUSB1210 model of the bridge usb_ulpi_fs_serial, for usb_ehci's tests. See
+// hw/vendor/README.md.
+{
+  name: "usb_ulpi_fs_serial",
+  target_dir: "usb_ulpi_fs_serial",
+
+  upstream: {
+    url: "https://github.com/mdhayter/usb-ulpi-fs-serial.git",
+    rev: "main",
+  },
+
+  mapping: [
+    {from: "hw/ip/usb_ulpi_fs_serial/dv/ulpi_phy_model.sv", to: "dv/ulpi_phy_model.sv"},
+    {from: "hw/ip/usb_ulpi_fs_serial/dv/ulpi_tusb1210_model_pkg.sv",
+     to: "dv/ulpi_tusb1210_model_pkg.sv"},
+    {from: "hw/ip/usb_ulpi_fs_serial/rtl/usb_ulpi_pkg.sv", to: "rtl/usb_ulpi_pkg.sv"},
+    {from: "LICENSE", to: "LICENSE"},
+  ],
+}
