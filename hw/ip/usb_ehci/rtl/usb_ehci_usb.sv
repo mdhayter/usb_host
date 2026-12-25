@@ -56,15 +56,68 @@ module usb_ehci_usb
   logic            eof2;
   utmi_req_t       utmi_ctrl;
 
+  // Transactions, behind the translator
+  logic            xreq_valid, xreq_ready, xrsp_valid, xrsp_ready, xbuf_we;
+  xact_req_t       xreq;
+  xact_rsp_t       xrsp;
+  logic [12:0]     xbuf_raddr, xbuf_waddr;
+  logic [7:0]      xbuf_rdata, xbuf_wdata;
+
+  if (RootPortTt) begin : gen_tt
+    usb_ehci_tt u_tt (
+      .clk_i,
+      .rst_ni,
+      .req_valid_i,
+      .req_ready_o,
+      .req_i,
+      .rsp_valid_o,
+      .rsp_ready_i,
+      .rsp_o,
+      .buf_raddr_o,
+      .buf_rdata_i,
+      .buf_we_o,
+      .buf_waddr_o,
+      .buf_wdata_o,
+      .enabled_i   (port_state_o.enabled),
+      .speed_i     (port_state_o.speed),
+      .uframe_i    (uframe_o),
+      .result_o    (),
+      .xreq_valid_o(xreq_valid),
+      .xreq_ready_i(xreq_ready),
+      .xreq_o      (xreq),
+      .xrsp_valid_i(xrsp_valid),
+      .xrsp_ready_o(xrsp_ready),
+      .xrsp_i      (xrsp),
+      .xbuf_raddr_i(xbuf_raddr),
+      .xbuf_rdata_o(xbuf_rdata),
+      .xbuf_we_i   (xbuf_we),
+      .xbuf_waddr_i(xbuf_waddr),
+      .xbuf_wdata_i(xbuf_wdata)
+    );
+  end else begin : gen_no_tt
+    // Only high speed: port control enables the port at no other.
+    assign xreq_valid  = req_valid_i;
+    assign req_ready_o = xreq_ready;
+    assign xreq        = req_i;
+    assign rsp_valid_o = xrsp_valid;
+    assign xrsp_ready  = rsp_ready_i;
+    assign rsp_o       = xrsp;
+    assign buf_raddr_o = xbuf_raddr;
+    assign xbuf_rdata  = buf_rdata_i;
+    assign buf_we_o    = xbuf_we;
+    assign buf_waddr_o = xbuf_waddr;
+    assign buf_wdata_o = xbuf_wdata;
+  end
+
   usb_ehci_xact u_xact (
     .clk_i,
     .rst_ni,
-    .req_valid_i,
-    .req_ready_o,
-    .req_i,
-    .rsp_valid_o,
-    .rsp_ready_i,
-    .rsp_o,
+    .req_valid_i  (xreq_valid),
+    .req_ready_o  (xreq_ready),
+    .req_i        (xreq),
+    .rsp_valid_o  (xrsp_valid),
+    .rsp_ready_i  (xrsp_ready),
+    .rsp_o        (xrsp),
     .enabled_i    (port_state_o.enabled),
     .speed_i      (port_state_o.speed),
     .time_left_i  (time_left),
@@ -81,11 +134,11 @@ module usb_ehci_usb
     .rx_end_i     (rx_end),
     .rx_err_i     (rx_err),
     .rx_busy_i    (rx_busy),
-    .buf_raddr_o,
-    .buf_rdata_i,
-    .buf_we_o,
-    .buf_waddr_o,
-    .buf_wdata_o
+    .buf_raddr_o  (xbuf_raddr),
+    .buf_rdata_i  (xbuf_rdata),
+    .buf_we_o     (xbuf_we),
+    .buf_waddr_o  (xbuf_waddr),
+    .buf_wdata_o  (xbuf_wdata)
   );
 
   usb_ehci_frame_timer u_frame_timer (

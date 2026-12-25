@@ -212,7 +212,8 @@ The translator is built in steps, alongside the parts of the controller it depen
 4. **Interrupt:** with split transactions on the periodic schedule.
 5. **Isochronous:** with siTDs.
 
-Until step 3 is done, a split transaction to the root hub ends with a transaction error, so a full- or low-speed device on a root port fails to enumerate and nothing else is affected.
+Steps 1 to 3 are done, and tested only in simulation so far.
+Until step 4 is, a periodic split transaction to the root hub ends with a transaction error, so a keyboard on a root port enumerates and gives no input.
 
 ## Open questions
 

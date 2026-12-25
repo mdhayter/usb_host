@@ -317,6 +317,7 @@ module usb_ehci_tb;
   // A transaction of the full-speed device. The hub takes its data at once, so nothing is lost
   // between them.
   int unsigned fs_left = 0;
+  int unsigned fs_max_packet = 64;
   task automatic full_speed_device(logic [7:0] pid, logic [3:0] endp, logic [7:0] data_pid,
                                    logic [7:0] data [$]);
     logic toggle;
@@ -336,7 +337,7 @@ module usb_ehci_tb;
       end else begin
         tt.result         = pid_byte(toggle ? PidData1 : PidData0);
         dev_toggles[endp] = !toggle;
-        for (int unsigned i = 0; i < 64; i++) begin
+        for (int unsigned i = 0; i < fs_max_packet; i++) begin
           if (endp == '0 && fs_left != 0) begin
             tt.bytes.push_back(DevDesc[DescLen - fs_left]);
             fs_left--;
@@ -355,6 +356,49 @@ module usb_ehci_tb;
             "the endpoint of an OUT");
       dev_toggles[endp] = !toggle;
       foreach (data[i]) dev_fifo.push_back(data[i]);
+    end
+  endtask
+
+  // The same device on the root port, or at low speed, or a low-speed one behind a full-speed hub
+  // there. After its token this is the rest of the transaction.
+  logic        dev_on_port = 1'b0;
+  logic        dev_silent = 1'b0;  // it doesn't answer
+  logic        dev_low = 1'b0;
+  int unsigned port_tokens = 0;
+  task automatic full_speed_port();
+    logic [7:0]  pid, data_pid;
+    logic [10:0] token;
+    logic [7:0]  data [$];
+    int unsigned waited;
+    port_tokens++;
+    pid      = u_device.host_data[0];
+    token    = {u_device.host_data[2][2:0], u_device.host_data[1]};
+    data     = {};
+    data_pid = '0;
+    check(host_len == 3 && u_device.host_data[2][7:3] == crc5_token(token),
+          "a token at full or low speed");
+    if (pid != pid_byte(PidIn)) begin
+      @(negedge clk_usb);
+      while (!host_pkt) @(negedge clk_usb);
+      data_pid = u_device.host_data[0];
+      for (int unsigned i = 1; i + 2 < host_len; i++) data.push_back(u_device.host_data[i]);
+    end
+    if (dev_silent || token[6:0] != dev_addr) return;
+    full_speed_device(pid, token[10:7], data_pid, data);
+    // At least 2 bit times
+    repeat (dev_low ? 80 : 10) @(negedge clk_usb);
+    if (tt.result == pid_byte(PidData0) || tt.result == pid_byte(PidData1)) begin
+      send_data(tt.result, tt.bytes);
+      waited = 0;
+      while (!host_pkt && waited < 40_000) begin
+        @(negedge clk_usb);
+        waited++;
+      end
+      check(host_pkt && host_len == 1 && u_device.host_data[0] == pid_byte(PidAck),
+            "the host's ACK at full or low speed");
+    end else begin
+      u_device.dev_data[0] = tt.result;
+      answer(1);
     end
   endtask
 
@@ -437,7 +481,9 @@ module usb_ehci_tb;
     ctrl_pos  = 0;
     forever begin
       @(negedge clk_usb);
-      if (!high_speed) begin
+      if (dev_on_port) begin
+        if (host_pkt && u_device.host_data[0] != pid_byte(PidSof)) full_speed_port();
+      end else if (!high_speed) begin
         dev_addr      = '0;
         dev_addr_next = '0;
         dev_toggles   = '0;
@@ -563,12 +609,13 @@ module usb_ehci_tb;
     for (int unsigned i = 6; i < 12; i++) u_mem.mem[index(qh) + i] = '0;
   endtask
 
-  // For a full-speed endpoint behind the hub, with 64-byte packets. C is for control.
-  task automatic write_split_qh(logic [31:0] qh, logic [31:0] next, logic [3:0] endp, logic head);
-    write_qh(qh, next, dev_addr, endp, head, head, 64);
-    u_mem.mem[index(qh) + 1][13:12] = SpeedFull;
+  // For a full- or low-speed endpoint. C is for control.
+  task automatic write_split_qh(logic [31:0] qh, logic [31:0] next, logic [3:0] endp, logic head,
+                                usb_speed_e eps, logic [13:0] hub);
+    write_qh(qh, next, dev_addr, endp, head, head, 11'(fs_max_packet));
+    u_mem.mem[index(qh) + 1][13:12] = eps;
     u_mem.mem[index(qh) + 1][27]    = (endp == '0);
-    u_mem.mem[index(qh) + 2][29:16] = {HubPort, HubAddr};
+    u_mem.mem[index(qh) + 2][29:16] = hub;
   endtask
 
   // One more qTD: it returns its address, and the caller links it.
@@ -670,6 +717,7 @@ module usb_ehci_tb;
   // A control transfer with IN data, or without data if len is 0
   task automatic control(logic [63:0] request, logic [14:0] len, logic [14:0] left);
     logic [31:0] qtd [3];
+    int unsigned waited;
     u_mem.mem[index(Requests)]     = request[31:0];
     u_mem.mem[index(Requests) + 1] = request[63:32];
     make_qtd(TokSetup, 1'b0, 1'b0, Requests, 8, qtd[0]);
@@ -680,7 +728,14 @@ module usb_ehci_tb;
     u_mem.mem[index(qtd[1])]      = qtd[2];
     u_mem.mem[index(qtd[1]) + 1]  = qtd[2];
     u_mem.mem[index(QhCtrl) + 4]  = qtd[0];
-    wait_irq(StsInt, 100_000, "a control transfer");
+    // A short packet has an interrupt too. The status bit comes with the next microframe.
+    waited = 0;
+    while (status_of(qtd[2])[7] && !status_of(qtd[0])[6] && waited < 400_000) begin
+      @(negedge clk);
+      waited++;
+    end
+    repeat (UframeCycles + 100) @(negedge clk);
+    wait_irq(StsInt, 1, "a control transfer");
     check_done(qtd[0], 0, "SETUP");
     if (len != 0) check_done(qtd[1], left, "the data stage");
     check_done(qtd[2], 0, "the status stage");
@@ -815,33 +870,87 @@ module usb_ehci_tb;
   endtask
 
   // The same transfers with a full-speed device behind a hub
-  task automatic test_hub();
+  task automatic stop_async();
     logic [31:0] status;
     logic        unused_status;
-    int unsigned out_time, in_time;
     write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun);
     status = 32'h8000;
     while (status[15]) read_reg(USB_EHCI_USBSTS_OFFSET, status);
     unused_status = ^status;
-    dev_is_hub    = 1'b1;
+  endtask
+
+  // Starts the schedule for a full- or low-speed device, and reads its descriptor.
+  task automatic start_split_device(usb_speed_e eps, logic [13:0] hub);
+    stop_async();
     dev_addr      = 7'd9;
     dev_addr_next = 7'd9;
     dev_toggles   = '0;
     dev_fifo      = {};
-    write_split_qh(QhCtrl, QhOut, 4'd0, 1'b1);
-    write_split_qh(QhOut, QhIn, EndpOut, 1'b0);
-    write_split_qh(QhIn, QhCtrl, EndpIn, 1'b0);
+    write_split_qh(QhCtrl, QhOut, 4'd0, 1'b1, eps, hub);
+    write_split_qh(QhOut, QhIn, EndpOut, 1'b0, eps, hub);
+    write_split_qh(QhIn, QhCtrl, EndpIn, 1'b0, eps, hub);
+    for (int unsigned i = 0; i < DescLen; i++) u_mem.mem[index(Requests) + 64 + i / 4] = '0;
     write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync);
     control(64'h0040_0000_0100_0680, 64, 15'(64 - DescLen));
     for (int unsigned i = 0; i < DescLen; i++) begin
       check(u_mem.mem[index(Requests) + 64 + i / 4][8 * (i % 4)+:8] == DevDesc[i],
-            "a byte of the full-speed device's descriptor");
+            "a byte of the full- or low-speed device's descriptor");
     end
+  endtask
+
+  task automatic test_hub();
+    int unsigned out_time, in_time;
+    dev_is_hub = 1'b1;
+    start_split_device(SpeedFull, {HubPort, HubAddr});
     bulk(1, 1'b1, out_time, in_time);
     $display("%0d start- and %0d complete-splits, %0d NYETs, %.2f Mbyte/s", start_splits,
              complete_splits, split_nyets, 2.0 * mbytes_per_s(BulkBytes, out_time + in_time));
     check(start_splits > 2 * BulkBytes / 64 && split_nyets > 100, "enough splits");
     dev_is_hub = 1'b0;
+  endtask
+
+  // A full- or low-speed device on the root port, or a low-speed one behind a
+  // full-speed hub there. The hub's address in the queue heads doesn't matter: Linux has 0, and
+  // TinyUSB that of the full-speed hub.
+  task automatic test_root_port(usb_speed_e eps);
+    logic [31:0] qtd;
+    int unsigned out_time, in_time, tokens_before;
+    fs_max_packet = (eps == SpeedLow) ? 8 : 64;
+    dev_low       = (eps == SpeedLow);
+    dev_on_port   = 1'b1;
+    start_split_device(eps, (eps == SpeedLow) ? 14'($urandom) : 14'h0);
+    if (eps == SpeedFull) begin
+      bulk(1, 1'b1, out_time, in_time);
+      $display("full speed on the root port: %.2f Mbyte/s",
+               2.0 * mbytes_per_s(BulkBytes, out_time + in_time));
+    end
+
+    // A device that doesn't answer: the translator tries three times, and then the queue halts.
+    dev_silent    = 1'b1;
+    tokens_before = port_tokens;
+    make_qtd(TokSetup, 1'b0, 1'b0, Requests, 8, qtd);
+    u_mem.mem[index(QhCtrl) + 4] = qtd;
+    wait_irq(StsErr, 200_000, "no answer through the translator");
+    check(status_of(qtd)[30:0] == 31'h0008_0e40,
+          $sformatf("no answer: the qTD's token is 0x%x", status_of(qtd)));
+    check(port_tokens - tokens_before == 3, "three tries on the port");
+    dev_silent = 1'b0;
+
+    // It goes away in a transfer, which then ends with an error, and comes back.
+    start_split_device(eps, 14'h0);
+    make_qtd(TokIn, 1'b0, 1'b0, InData, 64, qtd);
+    u_mem.mem[index(QhIn) + 4] = qtd;
+    repeat (20_000) @(negedge clk);
+    check(status_of(qtd)[7:0] == 8'h80 || status_of(qtd)[7:0] == 8'h82, "NAKs don't end it");
+    attach = 1'b0;
+    while (status_of(qtd)[7]) @(negedge clk);
+    check(status_of(qtd)[6], "the transfer ends with the connection");
+    dev_on_port = 1'b0;
+    repeat (UframeCycles + 100) @(negedge clk);
+    stop_async();
+    wait_irq(StsPcd | StsErr, 50_000, "disconnect in a transfer");
+    check_port(Pp | Csc, "disconnect in a transfer");
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Csc);
   endtask
 
   // A device that sends near the end of a microframe or frame: the port is disabled only if it
@@ -1012,9 +1121,13 @@ module usb_ehci_tb;
     connect(SpeedFull);
     reset_port();
     test_babble();
-    attach = 1'b0;
-    wait_irq(StsPcd, 50_000, "full-speed disconnect");
-    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Csc);
+    test_root_port(SpeedFull);
+    connect(SpeedFull);
+    reset_port();
+    test_root_port(SpeedLow);
+    connect(SpeedLow);
+    reset_port();
+    test_root_port(SpeedLow);
     connect(SpeedLow);
     reset_port();
 
