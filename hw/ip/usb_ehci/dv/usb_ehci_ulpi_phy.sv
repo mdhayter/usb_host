@@ -5,11 +5,11 @@
 // Model for the unit tests: the bus side of a ULPI 1.1 PHY. It turns the ULPI bus back into UTMI+,
 // for the PHY and device of usb_ehci_utmi_device behind it.
 //
-// Modelled: the registers with their reset values of ULPI 1.1, reads and writes of them with the
-// immediate and the extended address (0x00 to 0x3f are the same registers in both), the Reset
-// bit, RX CMDs on every change of the line state and, if enabled, of VBUS and HostDisconnect, the
-// TXCMDs with and without identifier, and received packets, with DIR taken for them or already
-// high. Not modelled: low power mode and the serial modes.
+// Modelled: the registers with their reset values of ULPI 1.1 (the IDs are the TUSB1210's), reads
+// and writes of them with the immediate and the extended address (0x00 to 0x3f are the same
+// registers in both), the Reset bit, RX CMDs on every change of the line state and, if enabled, of
+// VBUS and HostDisconnect, the TXCMDs with and without identifier, and received packets, with DIR
+// taken for them or already high. Not modelled: low power mode and the serial modes.
 //
 // The test can make the PHY interrupt at random (noise_i), break off a packet (break_i), or answer
 // nothing (dead_i). It checks errors_o: what the link did against ULPI's rules.
@@ -45,6 +45,8 @@ module usb_ehci_ulpi_phy
     PhIdle, PhNoPid, PhTx, PhExt, PhExtAddr, PhWrite, PhWriteData, PhWriteStp, PhRead, PhReadTurn,
     PhReadData, PhTurn, PhDrive, PhBack, PhReset
   } state_e;
+
+  localparam logic [31:0] UlpiId = 32'h1507_0451;  // product and vendor
 
   state_e          state;
   logic [7:0]      regs [256];
@@ -133,6 +135,16 @@ module usb_ehci_ulpi_phy
     errors_o <= errors_o + 1;
   endtask
 
+  function automatic logic [7:0] reset_value(logic [7:0] a);
+    unique case (a)
+      8'h00, 8'h01, 8'h02, 8'h03: return UlpiId[8*a[1:0]+:8];
+      8'(UlpiRegFuncCtrl): return 8'h41;
+      8'(UlpiRegOtgCtrl): return 8'h06;
+      8'(UlpiRegIntEnRise), 8'(UlpiRegIntEnFall): return 8'h1f;
+      default: return 8'h00;
+    endcase
+  endfunction
+
   // The register that a write to an address changes, and to what
   task automatic write_reg(logic [7:0] a, logic [7:0] value);
     logic [7:0] base;
@@ -156,11 +168,7 @@ module usb_ehci_ulpi_phy
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       state         <= PhIdle;
-      foreach (regs[i]) regs[i] <= '0;
-      regs[8'(UlpiRegFuncCtrl)]  <= 8'h41;
-      regs[8'(UlpiRegOtgCtrl)]   <= 8'h06;
-      regs[8'(UlpiRegIntEnRise)] <= 8'h1f;
-      regs[8'(UlpiRegIntEnFall)] <= 8'h1f;
+      foreach (regs[i]) regs[i] <= reset_value(8'(i));
       addr          <= '0;
       wdata         <= '0;
       reset_cnt     <= '0;
@@ -197,7 +205,8 @@ module usb_ehci_ulpi_phy
       unique case (state)
         PhIdle: begin
           starting <= 1'b0;
-          if (!ulpi_data_oe_i && drive_oe_q) begin
+          // The PHY ignores the bus while STP is high (ULPI 1.1 section 3.12).
+          if (!ulpi_data_oe_i && drive_oe_q && !ulpi_stp_i) begin
             report_error("nobody drives the bus");
           end
           if (dead_i) begin

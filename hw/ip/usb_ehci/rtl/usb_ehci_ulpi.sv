@@ -567,7 +567,7 @@ module usb_ehci_ulpi
       state_q      <= StIdle;
       drive_en_q   <= 1'b0;
       data_out_q   <= TxCmdNoop;
-      stp_q        <= 1'b0;
+      stp_q        <= 1'b1;  // the PHY then ignores the bus, which nobody drives (ULPI 1.1, 3.12)
       ctrl_q       <= '0;
       ctrl_valid_q <= '0;
       phy_ok_q     <= 1'b0;
