@@ -104,9 +104,13 @@ package usb_ehci_pkg;
     logic         serial_rx_d;     // the differential receiver
   } utmi_rsp_t;
 
-  // RxEvent of an RX CMD, its bits 5:4, when the PHY reports a receive error (ULPI 1.1). Bit 4
-  // alone is RxActive.
-  parameter logic [1:0] RxEventError = 2'b11;
+  // RxEvent of an RX CMD, its bits 5:4, when the PHY reports a receive error, and when it reports
+  // that the device has gone (ULPI 1.1 table 7). Bit 4 alone is RxActive.
+  parameter logic [1:0] RxEventError      = 2'b11;
+  parameter logic [1:0] RxEventDisconnect = 2'b10;
+
+  // VbusState of an RX CMD, its bits 3:2, with VBUS valid (ULPI 1.1 table 7).
+  parameter logic [1:0] VbusStateValid = 2'b11;
 
   // ULPI's transmit commands (ULPI 1.1) for nothing to do, and the top bits of those that write and
   // read a PHY register, whose address follows.
@@ -121,6 +125,13 @@ package usb_ehci_pkg;
   function automatic logic [7:0] txcmd_packet(pid_e pid);
     return {4'b0100, pid};
   endfunction
+
+  // The standard ULPI registers that the adapter writes (ULPI 1.1 section 4.2)
+  parameter logic [5:0] UlpiRegFuncCtrl  = 6'h04;
+  parameter logic [5:0] UlpiRegIfcCtrl   = 6'h07;
+  parameter logic [5:0] UlpiRegOtgCtrl   = 6'h0a;
+  parameter logic [5:0] UlpiRegIntEnRise = 6'h0d;
+  parameter logic [5:0] UlpiRegIntEnFall = 6'h10;
 
   // CRC5 of a token's 11 bits (address and endpoint, or frame number), as sent in bits 7:3 of the
   // token's last byte: x^5 + x^2 + 1, least significant bit first, from all ones, inverted (USB 2.0
