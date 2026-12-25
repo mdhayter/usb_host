@@ -1194,7 +1194,9 @@ module usb_ehci_periodic_tb;
     complete   = is_in && state[1];
     tp         = want[o + 5][4:3];
     len        = 32'(state[25:16]);
-    if (len > (is_in ? 192 : 188)) len = is_in ? 192 : 188;
+    // A start-split of an IN has the whole length, for the root port's translator.
+    if (!is_in && len > 188) len = 188;
+    if (complete && len > 192) len = 192;
     split = '{en:       1'b1,
               complete: complete,
               hub_addr: want[o + 1][22:16],

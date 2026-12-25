@@ -42,6 +42,9 @@ module usb_ehci_tt_int_tb;
   logic [13:0] frindex = 14'd5;
   logic [15:0] time_left, xtime_left;
 
+  logic        stream, stream_open, unused_stream;
+  logic [10:0] stream_len;
+  assign unused_stream = ^{stream, stream_open, stream_len};
   usb_ehci_tt u_dut (
     .clk_i       (clk),
     .rst_ni      (rst_n),
@@ -69,6 +72,9 @@ module usb_ehci_tt_int_tb;
     .xrsp_valid_i(xrsp_valid),
     .xrsp_ready_o(xrsp_ready),
     .xrsp_i      (xrsp),
+    .xstream_o   (stream),
+    .xstream_open_o(stream_open),
+    .xstream_len_o(stream_len),
     .xbuf_raddr_i(xbuf_raddr),
     .xbuf_rdata_o(xbuf_rdata),
     .xbuf_we_i   (xbuf_we),

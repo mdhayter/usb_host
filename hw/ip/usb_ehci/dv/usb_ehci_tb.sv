@@ -441,6 +441,7 @@ module usb_ehci_tb;
     logic [7:0]  pid, data_pid;
     logic [10:0] token;
     logic [7:0]  data [$];
+    logic [15:0] crc;
     int unsigned waited;
     port_tokens++;
     pid      = u_device.host_data[0];
@@ -456,6 +457,20 @@ module usb_ehci_tb;
       for (int unsigned i = 1; i + 2 < host_len; i++) data.push_back(u_device.host_data[i]);
     end
     if (dev_silent || token[6:0] != dev_addr) return;
+    if (token[10:7] == EndpIsoIn && pid == pid_byte(PidIn)) begin
+      for (int unsigned i = 0; i < iso_len; i++) data.push_back(iso_byte(iso_ins, i));
+      iso_ins++;
+      send_data(pid_byte(PidData0), data);
+      return;
+    end
+    if (token[10:7] == EndpIsoOut && pid == pid_byte(PidOut)) begin
+      crc = '1;
+      for (int unsigned i = 1; i < host_len; i++) crc = crc16_byte(crc, u_device.host_data[i]);
+      check(crc == Crc16Residual && data_pid == pid_byte(PidData0), "an isochronous OUT");
+      iso_received.push_back(data);
+      iso_outs++;
+      return;
+    end
     full_speed_device(pid, token[10:7], data_pid, data);
     // At least 2 bit times
     repeat (dev_low ? 80 : 10) @(negedge clk_usb);
@@ -1242,8 +1257,8 @@ module usb_ehci_tb;
   localparam int unsigned SitdLens [6] = '{0, 1, 188, 189, 500, 900};
 
   // An OUT and an IN of full-speed isochronous endpoints with len bytes in each of four frames,
-  // beside control transfers. The OUT goes first, and both are within the frame.
-  task automatic test_sitds(int unsigned len, logic [13:0] hub);
+  // beside control transfers. Both are within the frame, or in a frame each if not together.
+  task automatic test_sitds(int unsigned len, logic [13:0] hub, logic together);
     logic [31:0] frindex, state, a;
     logic [7:0]  start_mask, complete_mask;
     logic        unused_frindex;
@@ -1266,17 +1281,23 @@ module usb_ehci_tb;
     // Up to the microframe after that in which the packet ends
     first         = (len + 8 + 186) / 187;
     complete_mask = 8'(((1 << first) - 1) << 2);
+    // On the root port other transactions can be in the way, and it takes a microframe more.
+    if (!together) complete_mask = complete_mask | 8'(complete_mask << 1);
     for (int unsigned i = 0; i < 4; i++) begin
-      write_sitd(Itds + 32'(64 * i), (Itds + 32'(64 * (i + 4))) | 32'h4, 1'b0,
+      write_sitd(Itds + 32'(64 * i),
+                 together ? (Itds + 32'(64 * (i + 4))) | 32'h4 : Terminate, 1'b0,
                  OutData + 32'(i * 32'h1000) + 32'hf12, len, {8'd0, start_mask}, hub);
       write_sitd(Itds + 32'(64 * (i + 4)), Terminate, 1'b1, InData + 32'(i * 32'h1000) + 32'hf81,
                  len, {complete_mask, 8'h01}, hub);
     end
     for (int unsigned i = 0; i < 4; i++) begin
       u_mem.mem[index(FrameList) + (frame + i) % 1024] = (Itds + 32'(64 * i)) | 32'h4;
+      if (!together) begin
+        u_mem.mem[index(FrameList) + (frame + 4 + i) % 1024] = (Itds + 32'(64 * (i + 4))) | 32'h4;
+      end
     end
     control(64'h0012_0000_0100_0680, 18, 0);
-    repeat (UframeCycles * 50) @(negedge clk);
+    repeat (UframeCycles * (together ? 50 : 82)) @(negedge clk);
     check(iso_received.size() == 4 && iso_ins == 4,
           $sformatf("%0d OUTs and %0d INs of 4 with %0d bytes", iso_received.size(), iso_ins, len));
     for (int unsigned i = 0; i < 4 && i < 32'(iso_received.size()); i++) begin
@@ -1315,7 +1336,7 @@ module usb_ehci_tb;
     check(start_splits > 2 * BulkBytes / 64 && split_nyets > 100, "enough splits");
     test_split_interrupt(SpeedFull, {HubPort, HubAddr});
     check(split_parts > 0, "an interrupt packet in parts");
-    foreach (SitdLens[i]) test_sitds(SitdLens[i], {HubPort, HubAddr});
+    foreach (SitdLens[i]) test_sitds(SitdLens[i], {HubPort, HubAddr}, 1'b1);
     dev_is_hub = 1'b0;
   endtask
 
@@ -1335,6 +1356,9 @@ module usb_ehci_tb;
                2.0 * mbytes_per_s(BulkBytes, out_time + in_time));
     end
     test_split_interrupt(eps, 14'h0);
+    if (eps == SpeedFull) begin
+      foreach (SitdLens[i]) test_sitds(SitdLens[i], 14'h0, 1'b0);
+    end
 
     // A device that doesn't answer: the translator tries three times, and then the queue halts.
     dev_silent    = 1'b1;

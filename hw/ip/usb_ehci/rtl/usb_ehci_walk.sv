@@ -448,6 +448,10 @@ module usb_ehci_walk
       default: begin
         xreq_o.kind = XactIn;
         xreq_o.len  = (itd_q || sitd_q) ? len : max_packet - 11'(s_bytes);
+        // The root port's translator needs to know how much the whole packet can have.
+        if (sitd_q && !complete) begin
+          xreq_o.len = token.total[10:0];
+        end
       end
     endcase
     if (split) begin

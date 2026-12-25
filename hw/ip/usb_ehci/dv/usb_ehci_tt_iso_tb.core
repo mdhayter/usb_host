@@ -1,0 +1,34 @@
+CAPI=2:
+# Copyright Mark Hayter.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+name: "lowrisc:dv:usb_ehci_tt_iso_tb"
+description: "Unit test of the root-port translator of usb_ehci for isochronous endpoints (run.sh)"
+filesets:
+  files_dv:
+    depend:
+      - lowrisc:ip:usb_ehci
+      - lowrisc:ip:usb_ehci_pkg
+    files:
+      - usb_ehci_tt_iso_tb.sv
+    file_type: systemVerilogSource
+
+  files_verilator_waiver:
+    depend:
+      - lowrisc:lint:common
+      - lowrisc:lint:comportable
+
+targets:
+  default: &default_target
+    filesets:
+      - tool_verilator ? (files_verilator_waiver)
+      - files_dv
+    toplevel: usb_ehci_tt_iso_tb
+
+  # run.sh and lint.sh use this target's file list.
+  sim:
+    <<: *default_target
+    default_tool: verilator
+    tools:
+      verilator:
+        mode: lint-only

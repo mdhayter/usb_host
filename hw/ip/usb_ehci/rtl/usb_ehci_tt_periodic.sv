@@ -4,6 +4,8 @@
 //
 // The periodic part of the root-port transaction translator: the interrupt transactions that wait
 // for the port, and their results (USB 2.0 section 11.18). The payload is in usb_ehci_tt.
+// Isochronous transactions wait here too, for their order, but the rest of them is in
+// usb_ehci_tt_iso.
 //
 // A transaction that came with a start-split in microframe X may run from X+1 on, and must have
 // ended when X+4 begins, or else it is dropped. Its result waits for a complete-split, which comes
@@ -15,7 +17,9 @@ module usb_ehci_tt_periodic
   import usb_ehci_pkg::*;
 #(
   parameter int unsigned NumEntries = 16,
-  localparam int unsigned IdxWidth = $clog2(NumEntries)
+  parameter int unsigned NumIso = 4,
+  localparam int unsigned IdxWidth = $clog2(NumEntries),
+  localparam int unsigned IsoWidth = $clog2(NumIso)
 ) (
   input  logic                clk_i,
   input  logic                rst_ni,
@@ -35,12 +39,16 @@ module usb_ehci_tt_periodic
   output logic                full_o,
   output logic [IdxWidth-1:0] add_idx_o,
   input  logic                add_i,
+  input  logic                add_iso_i,     // it is number add_iso_idx_i in usb_ehci_tt_iso
+  input  logic [IsoWidth-1:0] add_iso_idx_i,
 
   // The next one for the port, or that it is still looked for
   output logic                run_look_o,
   output logic                run_valid_o,
   output logic [IdxWidth-1:0] run_idx_o,
   output xact_req_t           run_req_o,
+  output logic [IsoWidth-1:0] run_iso_idx_o,
+  output logic [NumIso-1:0]   iso_held_o,    // these wait here, or are on the port
   output logic [15:0]         run_time_o,    // cycles until it must have ended
   input  logic                run_start_i,
   input  logic                run_again_i,   // it did not fit before the SOF
@@ -63,15 +71,17 @@ module usb_ehci_tt_periodic
   } state_e;
 
   typedef struct packed {
-    state_e     state;
-    xact_kind_e kind;
-    logic [6:0] addr;
-    logic [3:0] endp;
-    logic       low;
-    logic       data1;
-    logic [6:0] len;  // of the payload to send or, with the result, received
-    logic [3:0] pid;  // the result
-    logic [2:0] age;  // microframes since X
+    state_e              state;
+    xact_kind_e          kind;
+    logic [6:0]          addr;
+    logic [3:0]          endp;
+    logic                iso;
+    logic [IsoWidth-1:0] iso_idx;
+    logic                low;
+    logic                data1;
+    logic [6:0]          len;  // of the payload to send or, with the result, received
+    logic [3:0]          pid;  // the result
+    logic [2:0]          age;  // microframes since X
   } entry_t;
 
   entry_t [NumEntries-1:0] entries_q, entries_d;
@@ -131,13 +141,28 @@ module usb_ehci_tt_periodic
     run_req_o.endp        = run_entry.endp;
     run_req_o.data1       = run_entry.data1;
     run_req_o.len         = 11'(run_entry.len);
+    run_req_o.iso         = run_entry.iso;
     run_req_o.low_on_full = run_entry.low;  // unless the port is at low speed too
   end
 
-  // The deadline is a whole number of microframes after the beginning of this one.
+  assign run_iso_idx_o = run_entry.iso_idx;
+  always_comb begin
+    iso_held_o = '0;
+    for (int unsigned i = 0; i < NumEntries; i++) begin
+      if (entries_q[i].iso && (entries_q[i].state == EntWaiting ||
+                               entries_q[i].state == EntRunning)) begin
+        iso_held_o[entries_q[i].iso_idx] = 1'b1;
+      end
+    end
+  end
+
+  // The deadline is a whole number of microframes after the beginning of this one. An isochronous
+  // transaction only has to begin in time.
   always_comb begin
     run_time_o = '0;
-    if (run_entry.age < DropAge) begin
+    if (run_entry.iso) begin
+      run_time_o = '1;
+    end else if (run_entry.age < DropAge) begin
       run_time_o = 16'(DropAge - run_entry.age) * 16'(UframeCycles) - 16'(cnt_q);
     end
   end
@@ -170,7 +195,7 @@ module usb_ehci_tt_periodic
       entries_d[run_idx].state = (entries_d[run_idx].age >= DropAge) ? EntFree : EntWaiting;
     end
     if (run_done_i) begin
-      entries_d[run_idx].state = EntDone;
+      entries_d[run_idx].state = run_entry.iso ? EntFree : EntDone;
       entries_d[run_idx].pid   = run_pid_i;
       entries_d[run_idx].len   = run_len_i;
     end
@@ -186,15 +211,17 @@ module usb_ehci_tt_periodic
       if ((|match) && entries_q[match_idx_o].state != EntRunning) begin
         entries_d[match_idx_o].state = EntFree;
       end
-      entries_d[add_idx] = '{state: EntWaiting,
-                             kind:  req_i.kind,
-                             addr:  req_i.addr,
-                             endp:  req_i.endp,
-                             low:   req_i.split.s,
-                             data1: req_i.data1,
-                             len:   req_i.len[6:0],
-                             pid:   '0,
-                             age:   '0};
+      entries_d[add_idx] = '{state:   EntWaiting,
+                             kind:    req_i.kind,
+                             addr:    req_i.addr,
+                             endp:    req_i.endp,
+                             iso:     add_iso_i,
+                             iso_idx: add_iso_idx_i,
+                             low:     req_i.split.s && !add_iso_i,
+                             data1:   req_i.data1,
+                             len:     req_i.len[6:0],
+                             pid:     '0,
+                             age:     '0};
       add_d              = add_q + (IdxWidth+1)'(1);
     end
 

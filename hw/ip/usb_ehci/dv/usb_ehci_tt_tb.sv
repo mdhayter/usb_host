@@ -40,6 +40,9 @@ module usb_ehci_tt_tb;
   logic        uframe = 1'b0;
   logic [15:0] xtime_left;
 
+  logic        stream, stream_open, unused_stream;
+  logic [10:0] stream_len;
+  assign unused_stream = ^{stream, stream_open, stream_len};
   usb_ehci_tt u_dut (
     .clk_i       (clk),
     .rst_ni      (rst_n),
@@ -67,6 +70,9 @@ module usb_ehci_tt_tb;
     .xrsp_valid_i(xrsp_valid),
     .xrsp_ready_o(xrsp_ready),
     .xrsp_i      (xrsp),
+    .xstream_o   (stream),
+    .xstream_open_o(stream_open),
+    .xstream_len_o(stream_len),
     .xbuf_raddr_i(xbuf_raddr),
     .xbuf_rdata_o(xbuf_rdata),
     .xbuf_we_i   (xbuf_we),
@@ -498,10 +504,6 @@ module usb_ehci_tt_tb;
     req.split.en = 1'b0;
     transact(a);
     check(a.flags.aborted && a.pid == '0, "a transaction without a split");
-    req.split.en      = 1'b1;
-    req.split.ep_type = 2'd1;
-    transact(a);
-    check(a.flags.aborted && a.pid == '0, "an isochronous split");
     check(num_held() < 3, "nothing is held of them");
   endtask
 

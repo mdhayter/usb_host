@@ -158,9 +158,13 @@ Periodic transactions follow the microframe pipeline of USB 2.0 section 11.18:
 - The result of an interrupt transaction answers the first complete-split after its end, and is dropped at the start of X+5 if none came.
   A hub returns an IN packet that is still arriving at the end of a microframe in part (`MDATA`).
   Here the complete-split gets NYET and the next one all of it, which the schedule engine takes in the same way.
-- An isochronous IN packet can be longer than a microframe, and is returned in parts, each without its last two bytes, which may be the CRC (`MDATA`).
-- An isochronous transaction still running at the end of the frame is aborted.
+- An isochronous IN packet can be longer than a microframe, and is returned in parts of up to 188 bytes while it arrives, without the last two bytes that are there, which may be the CRC (`MDATA`).
+  The part with the end of the packet has a `DATA0`.
 - Isochronous OUT data comes in pieces of up to 188 bytes, one per microframe, while the packet is already on the wire.
+  If a piece is missing, the packet ends there (see [errors](#errors)).
+- An isochronous transaction must start before X+4, but may run longer.
+  An IN starts only if the most that it can receive fits before the end of the frame, and an OUT if its first piece does.
+  An OUT that is still running at the end of the frame is ended there.
 
 Being inside the controller removes some of a hub's work: a split is never lost or corrupted on the way, so there are no retried start- or complete-splits to recognise and no search against a deadline.
 A complete-split can still find no entry, and is then answered with NYET.
@@ -176,18 +180,20 @@ USB 2.0 section 11.19 gives these buffers for a hub's TT:
 | Control and bulk (2 transactions) | 128 bytes | 2 entries of 4 bytes |
 | Total | 1256 bytes | 392 bytes |
 
-The total is 1648 bytes, so one 2 KiB RAM (one RAMB18 on the Genesys 2) is enough.
-`usb_ehci_tt` divides it so for now:
+The total is 1648 bytes.
+`usb_ehci_tt` has a RAM of 6 KiB instead (three RAMB18 on the Genesys 2), in which each transaction has a fixed place:
 
 - **Control and bulk:** 2 buffers of 64 bytes.
 - **Interrupt:** 16 buffers of 64 bytes, each for one transaction from its start-split until its result is collected.
   Their state is in registers.
-- **Isochronous:** the 896 bytes that are left.
+- **Isochronous:** 4 buffers of 1 KiB, each for the whole packet, which is there until its last piece is collected.
+  If nobody collects it, the endpoint keeps its buffer for 4 microframes after the end of the packet or the last complete-split, and a fifth endpoint at the same time gets none.
 
 The RAM is in `clk_usb_i`, apart from the packet buffer: a split's data is copied between a packet buffer slot and the translator, at most 188 bytes or 3.2 us.
 
 Linux budgets the time of a frame, and spreads the start-splits over its microframes.
-TinyUSB does neither, so more than 16 full- and low-speed interrupt endpoints due in one frame would overflow; a start-split without room is dropped, and its complete-split answered with NYET, which the driver sees as an error.
+TinyUSB does neither, so more than 16 full- and low-speed interrupt endpoints due in one frame would overflow.
+A start-split without room is dropped, and its complete-split answered with NYET, which the driver sees as an error.
 
 ### Polling for results
 
@@ -201,7 +207,8 @@ A result of the translator ends the sleep, and so do the next microframe and the
 
 - **Control and bulk:** the translator runs a transaction that ends in a timeout, a CRC error or babble again, up to three times in all, and then reports STALL, as USB 2.0 section 11.17.1 asks of a hub's TT.
   A NAK or STALL from the device is reported as it is, without a retry.
-- **Periodic:** no retry; an error in an interrupt or isochronous IN packet is reported as ERR, and the error counter in the queue head does the rest.
+- **Periodic:** no retry; an error in an interrupt or isochronous IN packet is reported as ERR.
+  The error counter in the queue head does the rest for an interrupt endpoint, and an siTD ends with it.
 - **An OUT packet that has to end early** ends with a wrong CRC.
   USB 2.0 section 11.18.6.1 asks for a bit-stuffing error, but the PHY does the bit stuffing itself, and a device drops the packet for either.
 - **Clearing buffers:** a control or bulk buffer is freed when its result has been given to a complete-split.
@@ -225,8 +232,7 @@ The translator is built in steps, alongside the parts of the controller it depen
 4. **Interrupt:** with split transactions on the periodic schedule.
 5. **Isochronous:** with siTDs.
 
-Steps 1 to 4 are done, and tested only in simulation so far.
-Until step 5 is, an isochronous split transaction to the root hub ends with a transaction error.
+All of them are done, and tested only in simulation so far.
 
 ## Open questions
 

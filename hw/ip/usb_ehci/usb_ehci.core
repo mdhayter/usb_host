@@ -41,6 +41,7 @@ filesets:
       - rtl/usb_ehci_sched.sv
       - rtl/usb_ehci_state_sync.sv
       - rtl/usb_ehci_tt.sv
+      - rtl/usb_ehci_tt_iso.sv
       - rtl/usb_ehci_tt_periodic.sv
       - rtl/usb_ehci_ulpi.sv
       - rtl/usb_ehci_usb.sv

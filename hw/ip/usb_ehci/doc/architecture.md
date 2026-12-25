@@ -5,7 +5,7 @@ The [theory of operation](theory_of_operation.md) describes the block's behaviou
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
 The block is not complete: `rtl/` runs control and bulk transfers on one port, with devices of every speed on the port and behind hubs, and interrupt transfers with the same devices.
-Isochronous transfers run at high speed and behind hubs; those of a full-speed device on the port, suspend and the companion are still to come.
+Suspend and the companion are still to come.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 

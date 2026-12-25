@@ -60,6 +60,8 @@ module usb_ehci_usb
   // Transactions, behind the translator
   logic            xreq_valid, xreq_ready, xrsp_valid, xrsp_ready, xbuf_we;
   xact_req_t       xreq;
+  logic            xstream, xstream_open;
+  logic [10:0]     xstream_len;
   xact_rsp_t       xrsp;
   logic [12:0]     xbuf_raddr, xbuf_waddr;
   logic [7:0]      xbuf_rdata, xbuf_wdata;
@@ -93,6 +95,9 @@ module usb_ehci_usb
       .xrsp_valid_i(xrsp_valid),
       .xrsp_ready_o(xrsp_ready),
       .xrsp_i      (xrsp),
+      .xstream_o   (xstream),
+      .xstream_open_o(xstream_open),
+      .xstream_len_o(xstream_len),
       .xbuf_raddr_i(xbuf_raddr),
       .xbuf_rdata_o(xbuf_rdata),
       .xbuf_we_i   (xbuf_we),
@@ -103,6 +108,9 @@ module usb_ehci_usb
     // Only high speed: port control enables the port at no other.
     assign tt_result_o = 1'b0;
     assign xtime_left  = time_left;
+    assign xstream     = 1'b0;
+    assign xstream_open = 1'b0;
+    assign xstream_len = '0;
     assign xreq_valid  = req_valid_i;
     assign req_ready_o = xreq_ready;
     assign xreq        = req_i;
@@ -125,9 +133,9 @@ module usb_ehci_usb
     .rsp_valid_o  (xrsp_valid),
     .rsp_ready_i  (xrsp_ready),
     .rsp_o        (xrsp),
-    .stream_i     (1'b0),
-    .stream_open_i(1'b0),
-    .stream_len_i ('0),
+    .stream_i     (xstream),
+    .stream_open_i(xstream_open),
+    .stream_len_i (xstream_len),
     .enabled_i    (port_state_o.enabled),
     .speed_i      (port_state_o.speed),
     .time_left_i  (xtime_left),
