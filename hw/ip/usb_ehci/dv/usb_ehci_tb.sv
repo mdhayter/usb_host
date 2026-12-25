@@ -1430,6 +1430,20 @@ module usb_ehci_tb;
     reset_port();
   endtask
 
+  // The packets of the test mode: 53 bytes with a DATA0 and the CRC16
+  int unsigned test_packets = 0;
+  int unsigned known_broken = 0;
+  initial begin
+    forever begin
+      @(negedge clk_usb);
+      if (host_pkt && host_len == 56 && u_device.host_data[0] == pid_byte(PidData0) &&
+          u_device.host_data[1] == 8'h00 && u_device.host_data[53] == 8'h7e &&
+          u_device.host_data[54] == 8'hb6 && u_device.host_data[55] == 8'hce) begin
+        test_packets++;
+      end
+    end
+  end
+
   // Suspends the port, and resumes it from software or from the device. The schedule is empty.
   task automatic test_suspend(logic remote);
     logic [31:0] on, data;
@@ -1639,6 +1653,18 @@ module usb_ehci_tb;
     wait_irq(StsPcd, 20_000, "the PHY is back");
     check_port(Pp | Ccs | Csc | LsJ, "the PHY is back");
 
+    // A test mode, as EHCI section 4.14 has it: the controller is halted, and HCRESET ends it. The
+    // test packets go through the PHY adapter.
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun & ~32'h1);
+    repeat (UframeCycles * 2) @(negedge clk);
+    test_packets = 0;
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | 32'h4_0000);
+    repeat (UframeCycles) @(negedge clk);
+    read_reg(USB_EHCI_PORTSC_0_OFFSET, data);
+    check(data[19:16] == 4'd4, "PTC");
+    check(test_packets > 30, $sformatf("%0d test packets", test_packets));
+    known_broken = broken_rules;  // the device is not at high speed
+
     // HCRESET turns the port off.
     write_reg(USB_EHCI_USBCMD_OFFSET, 32'h2);
     data   = 32'h2;
@@ -1651,7 +1677,7 @@ module usb_ehci_tb;
     repeat (100) @(negedge clk);
     check(!phy_req.drv_vbus, "no power after HCRESET");
 
-    check(mem_errors == 0 && bus_errors == 0 && broken_rules == 0 && !intr_phy_lost,
+    check(mem_errors == 0 && bus_errors == 0 && broken_rules == known_broken && !intr_phy_lost,
           "no rule broken");
     check(phy_resets == 1, "the PHY's resets");  // since its last one
     if (errors == 0) $display("PASS usb_ehci_tb");

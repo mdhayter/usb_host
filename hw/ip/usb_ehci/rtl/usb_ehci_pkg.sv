@@ -280,12 +280,23 @@ package usb_ehci_pkg;
     QtdPidSetup = 2'd2
   } qtd_pid_e;
 
+  // PORTSC.PTC: the test modes of USB 2.0 section 7.1.20
+  typedef enum logic [2:0] {
+    TestNone        = 3'd0,
+    TestJ           = 3'd1,
+    TestK           = 3'd2,
+    TestSe0Nak      = 3'd3,
+    TestPacket      = 3'd4,
+    TestForceEnable = 3'd5
+  } port_test_e;
+
   // What a port is told, and what it reports, as levels
   typedef struct packed {
-    logic power;    // PORTSC.PP
-    logic reset;    // PORTSC.PR as software wrote it
-    logic suspend;  // from the write of 1 to PORTSC.SUSPEND until the end of the resume
-    logic resume;   // PORTSC.FPR, from software or as the answer to wake
+    logic       power;    // PORTSC.PP
+    logic       reset;    // PORTSC.PR as software wrote it
+    logic       suspend;  // from the write of 1 to PORTSC.SUSPEND until the end of the resume
+    logic       resume;   // PORTSC.FPR, from software or as the answer to wake
+    port_test_e test;
   } port_ctrl_t;
 
   typedef struct packed {

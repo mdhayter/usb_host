@@ -21,6 +21,7 @@ module usb_ehci_port_ctrl_tb;
   logic        disable_port = 1'b0;
   logic        suspend = 1'b0;
   logic        resume = 1'b0;
+  port_test_e  test_mode = TestNone;
   logic        idle = 1'b1;
   logic        dev_wake = 1'b0;
   logic        babble = 1'b0;
@@ -38,6 +39,9 @@ module usb_ehci_port_ctrl_tb;
   // Port 0 has the translator, port 1 does not. They have a device model each.
   logic       [1:0]      active, suspended, wake, resuming, link_busy, dev_suspended;
   int unsigned           resumes [2];
+  int unsigned           host_len [2];
+  int unsigned           host_gap [2];
+  logic       [7:0]      last_packet [2][56];
   int unsigned           resume_cycles [2];
   logic       [1:0]      connected, conn_change, enabled, enable_change, reset_busy;
   usb_speed_e [1:0]      port_speed;
@@ -81,6 +85,7 @@ module usb_ehci_port_ctrl_tb;
       .reset_i          (port_reset),
       .suspend_i        (suspend),
       .resume_i         (resume),
+      .test_i           (test_mode),
       .idle_i           (idle && !sof_valid[p] && !link_busy[p]),
       .disable_i        (disable_port),
       .babble_i         (babble),
@@ -99,6 +104,8 @@ module usb_ehci_port_ctrl_tb;
       .tx_data_o        (chirp_data[p]),
       .tx_last_o        (chirp_last[p]),
       .tx_ack_i         (src_ack[p][0]),
+      .tx_done_i        (src_done[p][0]),
+      .tx_abort_i       (src_abort[p][0]),
       .utmi_ctrl_o      (ctrl[p]),
       .line_state_i     (rsp[p].line_state),
       .host_disconnect_i(rsp[p].host_disconnect)
@@ -154,7 +161,6 @@ module usb_ehci_port_ctrl_tb;
     );
 
     logic        host_busy, dev_busy;
-    int unsigned host_len, host_gap;
     usb_ehci_utmi_device u_device (
       .clk_i        (clk),
       .rst_ni       (rst_n),
@@ -165,8 +171,8 @@ module usb_ehci_port_ctrl_tb;
       .stall_i      (stall),
       .host_busy_o  (host_busy),
       .host_pkt_o   (host_pkt[p]),
-      .host_len_o   (host_len),
-      .host_gap_o   (host_gap),
+      .host_len_o   (host_len[p]),
+      .host_gap_o   (host_gap[p]),
       .dev_send_i   (1'b0),
       .dev_len_i    (0),
       .dev_err_i    (1'b0),
@@ -179,6 +185,13 @@ module usb_ehci_port_ctrl_tb;
     initial begin
       u_device.dev_data[0] = '0;  // the device sends nothing
       forever @(negedge clk) u_device.wake = dev_wake;
+    end
+    // The last packet
+    initial forever begin
+      @(negedge clk);
+      if (host_pkt[p]) begin
+        for (int unsigned i = 0; i < 56; i++) last_packet[p][i] = u_device.host_data[i];
+      end
     end
     assign dev_suspended[p] = u_device.suspended;
     assign resumes[p]       = u_device.resumes;
@@ -198,22 +211,28 @@ module usb_ehci_port_ctrl_tb;
       rsp[p].host_disconnect = phy_rsp[p].host_disconnect ^ flip[0];
     end
     assign unused_bits[p] = ^{halted, uframe_start, frindex, time_left, eof2, missed, src_ack[p][2],
-                              src_done[p][2], src_done[p][0], src_abort[p][2], src_abort[p][0],
+                              src_done[p][2], src_abort[p][2],
                               rx_active, rx_valid, rx_data, rx_end, rx_err, rx_busy, host_busy,
-                              dev_busy, host_len, host_gap};
+                              dev_busy};
   end
 
   int unsigned sofs [2];
   int unsigned changes [2];
   initial begin
-    sofs    = '{0, 0};
     changes = '{0, 0};
+    forever begin
+      @(posedge clk);
+      for (int p = 0; p < 2; p++) changes[p] += 32'(conn_change[p]);
+    end
+  end
+  initial begin
+    sofs    = '{0, 0};
     forever begin
       @(negedge clk);
       for (int p = 0; p < 2; p++) begin
         sofs[p]    += 32'(host_pkt[p]);
-        changes[p] += 32'(conn_change[p]);
-        check(!(dev_chirp[p] && chirp_valid[p]), "no host chirp before the end of the device's");
+        check(!(dev_chirp[p] && chirp_valid[p] && test_mode == TestNone),
+              "no host chirp before the end of the device's");
       end
     end
   end
@@ -500,6 +519,134 @@ module usb_ehci_port_ctrl_tb;
     check_ports(1'b0, 1'b0, SpeedFull, "unplugged in a resume");
   endtask
 
+  // The test modes, on a port in any state. The port without the translator does the same.
+  task automatic check_test_packet();
+    logic [7:0]  want [$];
+    logic [15:0] crc;
+    // USB 2.0 section 7.1.20, without the stuffed bits. The first bit on the line is bit 0.
+    want = {8'hc3};
+    repeat (9) want.push_back(8'h00);
+    repeat (8) want.push_back(8'haa);
+    repeat (8) want.push_back(8'hee);
+    want.push_back(8'hfe);
+    repeat (11) want.push_back(8'hff);
+    // 0111111 8 times, after the ones before it, and 00111111, 0111111 9 times and a 0
+    for (int unsigned i = 0; i < 7; i++) want.push_back(~(8'h80 >> i));
+    want.push_back(8'hfc);
+    want.push_back(8'h7e);
+    for (int unsigned i = 1; i < 7; i++) want.push_back(~(8'h80 >> i));
+    want.push_back(8'h7e);
+    crc = '1;
+    for (int unsigned i = 1; i < 32'(want.size()); i++) crc = crc16_byte(crc, want[i]);
+    want.push_back(~crc[7:0]);
+    want.push_back(~crc[15:8]);
+    check(want.size() == 56, "the length of the test packet");
+    // The CRC16 of the specification: 0110110101110011
+    check(want[54] == 8'hb6 && want[55] == 8'hce, "the CRC of the test packet");
+    for (int p = 0; p < 2; p++) begin
+      check(host_len[p] == 56, $sformatf("a test packet of %0d bytes", host_len[p]));
+      foreach (want[i]) begin
+        check(last_packet[p][i] == want[i],
+              $sformatf("byte %0d of the test packet is 0x%x", i, last_packet[p][i]));
+      end
+    end
+  endtask
+
+  // Their packets go to a device at any speed, which the model reports.
+  int unsigned known_broken [2] = '{0, 0};
+  task automatic test_modes(string what);
+    int unsigned broken_before [2];
+    int unsigned count, changes_before;
+    logic [1:0]  want;
+    broken_before  = broken_rules;
+    changes_before = changes[0];
+    // J and K, without a break
+    for (int unsigned i = 0; i < 2; i++) begin
+      test_mode = (i == 0) ? TestJ : TestK;
+      want      = (i == 0) ? LineStateJ : LineStateK;
+      wait_us(2);
+      repeat (20_000) begin
+        @(negedge clk);
+        for (int p = 0; p < 2; p++) begin
+          check(phy_rsp[p].line_state == want && req[p].tx_valid &&
+                req[p].xcvr_select == XcvrHigh && !req[p].term_select &&
+                req[p].op_mode == OpModeRaw, $sformatf("%s: %s", what, test_mode.name()));
+        end
+      end
+      check(active == '0 && suspended == '0, "no traffic in a test mode");
+    end
+
+    // Nothing but the high-speed terminations
+    test_mode = TestSe0Nak;
+    wait_us(2);
+    repeat (20_000) begin
+      @(negedge clk);
+      check(!req[0].tx_valid && !req[1].tx_valid && req[0].xcvr_select == XcvrHigh &&
+            !req[0].term_select && req[0].op_mode == OpModeNormal, "SE0_NAK");
+    end
+
+    // The packet, again and again. One that the PHY breaks off begins again.
+    test_mode = TestPacket;
+    wait_us(2);
+    count = 0;
+    repeat (20_000) begin
+      @(negedge clk);
+      stall = 1'($urandom);
+      if (host_pkt[0]) begin
+        count++;
+        check(count < 3 || (host_gap[0] >= 11 && host_gap[0] < 200), "the gap of test packets");
+        check_test_packet();
+      end
+      tx_lost = ($urandom_range(1500) == 0) ? '1 : '0;
+      if (tx_lost != '0) begin
+        @(negedge clk);
+        tx_lost = '0;
+        repeat (100) @(negedge clk);
+      end
+    end
+    stall = 1'b0;
+    check(count > 100, $sformatf("%0d test packets", count));
+    check(changes[0] == changes_before, "no connect change in these modes");
+
+    // It ends in a packet, and the first one of the next time is whole.
+    while (!(req[0].tx_valid && req[1].tx_valid)) @(negedge clk);
+    repeat (20) @(negedge clk);
+    test_mode = TestNone;
+    repeat (50) @(negedge clk);
+    test_mode = TestPacket;
+    while (!req[0].tx_valid) @(negedge clk);
+    check(req[0].tx_data == 8'hc3, "the first byte of a test packet");
+    while (!host_pkt[0]) @(negedge clk);
+    repeat (2) @(negedge clk);
+    check_test_packet();
+
+    // SOFs without a device, and the disconnect while they are sent
+    test_mode      = TestNone;
+    attach         = 1'b0;
+    wait_us(5);
+    check(connected == '0 && enabled == '0 && req[0].xcvr_select == XcvrFull,
+          "the end of a test mode");
+    changes_before = changes[0];
+    test_mode      = TestForceEnable;
+    wait_us(100);
+    check(connected == '1 && active == '1 && enabled == '1 && port_speed[0] == SpeedHigh,
+          "FORCE_ENABLE");
+    count = sofs[0];
+    wait_us(1000);
+    check(sofs[0] - count inside {[7:9]}, "SOFs with FORCE_ENABLE");
+    check(connected == '0 && enabled == '1, "a disconnect with FORCE_ENABLE");
+    attach = 1'b1;
+    wait_us(1000);
+    check(connected == '1 && enabled == '1, "a connect with FORCE_ENABLE");
+    check(changes[0] == changes_before + 3,
+          $sformatf("%0d changes of the connection", changes[0] - changes_before));
+    attach    = 1'b0;
+    test_mode = TestNone;
+    wait_us(10);
+    check_ports(1'b0, 1'b0, SpeedFull, "after FORCE_ENABLE");
+    foreach (known_broken[p]) known_broken[p] += broken_rules[p] - broken_before[p];
+  endtask
+
   initial begin
     usb_speed_e  speeds [3];
     int unsigned changes_before;
@@ -659,6 +806,37 @@ module usb_ehci_port_ctrl_tb;
     wait_us(2);
     check_ports(1'b1, 1'b1, SpeedLow, "a low-speed device does not chirp");
 
+    // The test modes: without a device, on an enabled port and on a suspended one
+    attach = 1'b0;
+    wait_us(10);
+    test_modes("no device");
+    plug(SpeedFull);
+    reset_port(3000);
+    test_modes("enabled");
+    plug(SpeedHigh);
+    reset_port(5000);
+    suspend_port();
+    suspend = 1'b0;
+    test_modes("suspended");
+    // The power goes before them.
+    test_mode = TestPacket;
+    wait_us(10);
+    while (req[0].tx_valid) @(negedge clk);
+    while (!req[0].tx_valid) @(negedge clk);
+    repeat (20) @(negedge clk);
+    power = 1'b0;
+    repeat (2) @(negedge clk);
+    check(!req[0].drv_vbus && !req[0].tx_valid, "no power in a test mode");
+    // The packet that the loss of power cut off begins again.
+    power = 1'b1;
+    while (!req[0].tx_valid) @(negedge clk);
+    check(req[0].tx_data == 8'hc3, "the first byte of a test packet after a loss of power");
+    test_mode = TestNone;
+    wait_us(20);
+    plug(SpeedLow);
+    reset_port(3000);
+    wait_us(2);
+
     // Babble disables the port, and says so only then.
     babble = 1'b1;
     #1;
@@ -686,7 +864,7 @@ module usb_ehci_port_ctrl_tb;
     babble = 1'b0;
 
     for (int p = 0; p < 2; p++) begin
-      check(broken_rules[p] == 0, "no broken rules");
+      check(broken_rules[p] == known_broken[p], "no broken rules");
     end
     if (errors == 0) begin
       $display("PASS usb_ehci_port_ctrl_tb");

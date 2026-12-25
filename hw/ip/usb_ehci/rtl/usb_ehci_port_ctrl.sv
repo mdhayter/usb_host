@@ -14,7 +14,10 @@
 // that the device's resume and disconnect are seen. A resume is a K that the port drives until
 // software ends it, also when the device has begun it.
 //
-// The test modes and the companion are not there yet.
+// A test mode (section 7.1.20) goes before all but the power, and ends in a new connect. With
+// TestForceEnable there are SOFs as on an enabled port, and connected_o follows HostDisconnect.
+//
+// The companion is not there yet.
 //
 // The chirp is derived from gateware/rtl/usb/usb_hs_chirp.v in
 // github.com/elixir-hls/atomvm-tang25k-usb-host at ed95c0125da7
@@ -35,6 +38,7 @@ module usb_ehci_port_ctrl
   input  logic         reset_i,         // PR as software wrote it
   input  logic         suspend_i,       // see port_ctrl_t
   input  logic         resume_i,
+  input  port_test_e   test_i,
   input  logic         idle_i,          // no transaction and no packet is under way
   input  logic         disable_i,       // pulse: software cleared PED
   input  logic         babble_i,        // pulse: the device sends at the end of a (micro)frame
@@ -50,11 +54,13 @@ module usb_ehci_port_ctrl
   output usb_speed_e   speed_o,         // PSPD
   output logic [1:0]   line_status_o,   // LS: {D+, D-}, 0 while enabled
 
-  // To the link: the host's chirp, and the K of a resume
+  // To the link: the host's chirp, the K of a resume, and the test modes
   output logic         tx_valid_o,
   output logic [7:0]   tx_data_o,
   output logic         tx_last_o,
   input  logic         tx_ack_i,
+  input  logic         tx_done_i,
+  input  logic         tx_abort_i,
 
   // UTMI+
   output utmi_req_t    utmi_ctrl_o,
@@ -107,7 +113,8 @@ module usb_ehci_port_ctrl
     StSuspended,
     StWake,
     StResume,
-    StResumeEnd
+    StResumeEnd,
+    StTest
   } state_e;
 
   state_e      state_q, state_d;
@@ -122,6 +129,31 @@ module usb_ehci_port_ctrl
   logic        k_seen_q, k_seen_d;  // its chirp was long enough
   logic        phase_j_q, phase_j_d;
   logic [1:0]  pairs_q, pairs_d;    // pairs of K and J sent (saturating)
+  logic [5:0]  byte_q, byte_d;      // of the test packet, and TestPacketLen between two of them
+
+  // The test packet, with its identifier and CRC16
+  localparam logic [5:0] TestPacketLen = 6'd56;
+  function automatic logic [7:0] test_byte(logic [5:0] idx);
+    if (idx == 6'd0) return 8'hc3;
+    if (idx < 6'd10) return 8'h00;
+    if (idx < 6'd18) return 8'haa;
+    if (idx < 6'd26) return 8'hee;
+    if (idx >= 6'd27 && idx < 6'd38) return 8'hff;
+    unique case (idx)
+      6'd26:        return 8'hfe;
+      6'd38:        return 8'h7f;
+      6'd39, 6'd47: return 8'hbf;
+      6'd40, 6'd48: return 8'hdf;
+      6'd41, 6'd49: return 8'hef;
+      6'd42, 6'd50: return 8'hf7;
+      6'd43, 6'd51: return 8'hfb;
+      6'd44, 6'd52: return 8'hfd;
+      6'd45:        return 8'hfc;
+      6'd46, 6'd53: return 8'h7e;
+      6'd54:        return 8'hb6;
+      default:      return 8'hce;
+    endcase
+  endfunction
 
   logic [1:0]  idle_line, resume_line;
   logic        last_kj;
@@ -133,11 +165,34 @@ module usb_ehci_port_ctrl
   assign last_kj    = phase_j_q && (pairs_q >= 2'd2) && !reset_i;
   // K for a resume, in the bus's own speed. The device's own K is taken over at once.
   logic resume_k;
-  assign resume_k   = (state_q == StWake) || (state_q == StResume);
-  assign tx_valid_o = (state_q == StChirp) || resume_k;
-  assign tx_data_o  = (phase_j_q && !resume_k) ? 8'hff : 8'h00;
-  assign tx_last_o  = resume_k ? (state_q == StResume) && !resume_i :
-                                 last_kj && (timer_q >= KjCycles - 19'd1);
+  assign resume_k = (state_q == StWake) || (state_q == StResume);
+
+  always_comb begin
+    tx_valid_o = 1'b0;
+    tx_data_o  = 8'h00;
+    tx_last_o  = 1'b0;
+    if (state_q == StTest) begin
+      unique case (test_i)
+        TestJ, TestK: begin
+          tx_valid_o = 1'b1;
+          tx_data_o  = (test_i == TestJ) ? 8'hff : 8'h00;
+        end
+        TestPacket: begin
+          tx_valid_o = (byte_q != TestPacketLen);
+          tx_data_o  = test_byte(byte_q);
+          tx_last_o  = (byte_q == TestPacketLen - 6'd1);
+        end
+        default: ;
+      endcase
+    end else if (resume_k) begin
+      tx_valid_o = 1'b1;
+      tx_last_o  = (state_q == StResume) && !resume_i;
+    end else if (state_q == StChirp) begin
+      tx_valid_o = 1'b1;
+      tx_data_o  = phase_j_q ? 8'hff : 8'h00;
+      tx_last_o  = last_kj && (timer_q >= KjCycles - 19'd1);
+    end
+  end
 
   // What the filter counts
   always_comb begin
@@ -154,6 +209,7 @@ module usb_ehci_port_ctrl
         filter_on = (line_state_i == line_q) &&
                     ((line_state_i == LineStateSe0 && !revert_q) || line_state_i == resume_line);
       end
+      StTest:         filter_on = (host_disconnect_i == connected_q);
       StResumeEnd:    filter_on = (line_state_i == idle_line) && (timer_q >= ResumeSe0Cycles);
       default:        filter_on = 1'b0;
     endcase
@@ -168,6 +224,7 @@ module usb_ehci_port_ctrl
     k_seen_d    = k_seen_q;
     phase_j_d   = phase_j_q;
     pairs_d     = pairs_q;
+    byte_d      = byte_q;
     timer_d     = (timer_q == '1) ? timer_q : timer_q + 19'd1;
     filter_d    = '0;
     if (filter_on) begin
@@ -324,8 +381,35 @@ module usb_ehci_port_ctrl
         end
       end
 
+      // Until software ends it
+      StTest: begin
+        speed_d = SpeedHigh;
+        if (tx_done_i || tx_abort_i) begin
+          byte_d = '0;
+        end else if (tx_ack_i && byte_q != TestPacketLen) begin
+          byte_d = byte_q + 6'd1;
+        end
+        if (test_i == TestForceEnable && filter_q == HighDisconnectCycles) begin
+          connected_d = !connected_q;
+          filter_d    = '0;
+        end
+        if (test_i == TestNone) begin
+          state_d = StDisconnected;
+        end
+      end
+
       default: state_d = StOff;
     endcase
+
+    if (test_i != TestNone) begin
+      state_d = StTest;
+      if (state_q != StTest) begin
+        byte_d = '0;
+        if (test_i == TestForceEnable) begin
+          connected_d = 1'b1;
+        end
+      end
+    end
 
     if (suspended_o) begin
       if (reset_i) begin
@@ -366,6 +450,7 @@ module usb_ehci_port_ctrl
       k_seen_q    <= 1'b0;
       phase_j_q   <= 1'b0;
       pairs_q     <= '0;
+      byte_q      <= '0;
     end else begin
       state_q     <= state_d;
       timer_q     <= timer_d;
@@ -378,12 +463,14 @@ module usb_ehci_port_ctrl
       k_seen_q    <= k_seen_d;
       phase_j_q   <= phase_j_d;
       pairs_q     <= pairs_d;
+      byte_q      <= byte_d;
     end
   end
 
   assign connected_o   = connected_q;
   assign conn_change_o = (connected_q != connected_d);
-  assign active_o      = (state_q == StEnabled);
+  assign active_o      = (state_q == StEnabled) ||
+                         (state_q == StTest && test_i == TestForceEnable);
   assign suspended_o   = (state_q == StSuspended) || (state_q == StWake) || (state_q == StResume) ||
                          (state_q == StResumeEnd);
   assign wake_o        = (state_q == StWake);
@@ -394,7 +481,7 @@ module usb_ehci_port_ctrl
   assign speed_o       = speed_q;
   assign line_status_o = enabled_o ? 2'b00 : {line_state_i[0], line_state_i[1]};
   // Not if a reset, the disconnect or the end of the power came in the same cycle
-  assign enable_change_o = active_o && babble_i && (state_d == StDisabled);
+  assign enable_change_o = (state_q == StEnabled) && babble_i && (state_d == StDisabled);
 
   ///////////////////////////
   // UTMI+ control signals //
@@ -422,6 +509,14 @@ module usb_ehci_port_ctrl
           utmi_ctrl_o.term_select = 1'b0;
         end else if (low_q) begin
           utmi_ctrl_o.xcvr_select = XcvrLow;
+        end
+      end
+      // At high speed. The bytes for J and K are sent as they are.
+      StTest: begin
+        utmi_ctrl_o.xcvr_select = XcvrHigh;
+        utmi_ctrl_o.term_select = 1'b0;
+        if (test_i == TestJ || test_i == TestK) begin
+          utmi_ctrl_o.op_mode = OpModeRaw;
         end
       end
       StSuspended, StWake, StResume: begin

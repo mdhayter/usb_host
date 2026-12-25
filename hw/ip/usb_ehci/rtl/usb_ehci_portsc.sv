@@ -15,7 +15,7 @@
 // The wake enables are only stored. They choose the events that a system in a low-power state is
 // woken for (EHCI table 4-4), and in the running state each of them is a port change anyway.
 //
-// Still to come, and 0 until then: the test modes (PTC). PO is 0 without a companion.
+// PO is 0 without a companion.
 
 module usb_ehci_portsc
   import usb_ehci_pkg::*;
@@ -49,6 +49,7 @@ module usb_ehci_portsc
   logic resume_q, resume_d;
   logic resume_end_q, resume_end_d;  // software has ended the resume
   logic [2:0] wake_en_q, wake_en_d;  // WKOC_E, WKDSCNNT_E, WKCNNT_E: written again with PP
+  logic [3:0] ptc_q, ptc_d;          // written again with PP too
   logic fpr, wake;
   logic connected, connected_q;
   logic overcurrent_q;
@@ -67,7 +68,9 @@ module usb_ehci_portsc
     resume_d     = resume_q;
     resume_end_d = resume_end_q;
     wake_en_d    = wake_en_q;
+    ptc_d        = ptc_q;
     if (we) begin
+      ptc_d     = reg2hw_i.ptc.q;
       wake_en_d = {reg2hw_i.wkoc_e.q, reg2hw_i.wkdscnnt_e.q, reg2hw_i.wkcnnt_e.q};
       if (!port_state_i.suspended) begin
         suspend_d = suspend_q || reg2hw_i.suspend.q;
@@ -137,10 +140,15 @@ module usb_ehci_portsc
   assign port_change_o = (csc_d && !csc_q) || (pedc_d && !pedc_q) || (occ_d && !occ_q) ||
                          (wake && resume_d);
 
+  // The other values are reserved, and do nothing.
+  port_test_e test;
+  assign test = (ptc_q <= 4'(TestForceEnable)) ? port_test_e'(ptc_q[2:0]) : TestNone;
+
   assign port_ctrl_o = '{power:   power_q,
                          reset:   reset_q,
                          suspend: suspend_q,
-                         resume:  resume_q};
+                         resume:  resume_q,
+                         test:    test};
   assign port_disable_o = we && !reg2hw_i.ped.q;
 
   always_comb begin
@@ -156,6 +164,7 @@ module usb_ehci_portsc
       hw2reg_o.ped.d        = port_state_i.enabled && !reset_q;
       hw2reg_o.suspend.d    = port_state_i.suspended && !reset_q;
       hw2reg_o.fpr.d        = fpr && !reset_q;
+      hw2reg_o.ptc.d        = ptc_q;
       hw2reg_o.wkoc_e.d     = wake_en_q[2];
       hw2reg_o.wkdscnnt_e.d = wake_en_q[1];
       hw2reg_o.wkcnnt_e.d   = wake_en_q[0];
@@ -178,6 +187,7 @@ module usb_ehci_portsc
       resume_q      <= 1'b0;
       resume_end_q  <= 1'b0;
       wake_en_q     <= '0;
+      ptc_q         <= '0;
     end else begin
       power_q       <= power_d;
       reset_q       <= reset_d;
@@ -190,6 +200,7 @@ module usb_ehci_portsc
       resume_q      <= resume_d;
       resume_end_q  <= resume_end_d;
       wake_en_q     <= wake_en_d;
+      ptc_q         <= ptc_d;
     end
   end
 

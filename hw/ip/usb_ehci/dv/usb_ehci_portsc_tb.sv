@@ -291,7 +291,12 @@ module usb_ehci_portsc_tb;
 
     // Every bit that software can't set, and those that do nothing yet
     write(32'hffff_feff, 1'b0);
-    expect_value(Pp | 32'h70_0000, 0, "power, and the wake enables");
+    expect_value(Pp | 32'h7f_0000, 0, "power, the wake enables and PTC");
+    for (int unsigned i = 0; i < 16; i++) begin
+      write(Pp | (i << 16), 1'b0);
+      check(ctrl[0].test == ((i <= 5) ? port_test_e'(i) : TestNone), "the test mode");
+      expect_value(Pp | (i << 16), 0, "PTC");
+    end
     write(Pp, 1'b0);
 
     // Connect, and the change bit

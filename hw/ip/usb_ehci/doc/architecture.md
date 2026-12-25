@@ -5,7 +5,7 @@ The [theory of operation](theory_of_operation.md) describes the block's behaviou
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
 The block is not complete: `rtl/` runs control and bulk transfers on one port, with devices of every speed on the port and behind hubs, and interrupt transfers with the same devices.
-The USB 2.0 test modes and the companion are still to come.
+The companion is still to come.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -427,7 +427,7 @@ The root-port transaction translator then has a second instance of the transacti
 
 Each port has a state machine following EHCI section 4.2 and USB 2.0 section 11.5: powered off, disconnected, disabled, resetting, enabled, suspended, resuming.
 
-`usb_ehci_port_ctrl` has these states; the test modes and the companion are still to come.
+`usb_ehci_port_ctrl` has these states, and one for the test modes; the companion is still to come.
 It drives all of the port's UTMI+ control signals.
 `usb_ehci_portsc`, on the bus clock, is the register in front of it: the change bits, port power and overcurrent.
 Bits of `PORTSC` for what is still to come read 0.
@@ -457,7 +457,10 @@ Bits of `PORTSC` for what is still to come read 0.
   The resume ends with the high-speed terminations, or at the other speeds with SE0 for 1.25 to 1.5 us and the device's pull-up.
   `SUSPEND` and `FPR` read 1 until then.
 - **The wake enables** of `PORTSC` are stored and do nothing: they choose what wakes a system from a low-power state (EHCI table 4-4), and the controller has no such state.
-- **Test modes:** `PORTSC.PTC` drives the USB 2.0 test patterns.
+- **Test modes:** `PORTSC.PTC` puts the port in one of the test modes of USB 2.0 section 7.1.20, whatever its state is, and with the controller halted or not.
+  J and K are bytes without NRZI and bit stuffing that never end, and the test packet is sent again and again with the usual gap.
+  With `FORCE_ENABLE` the port sends SOFs without a device, and `CCS` follows the PHY's `HostDisconnect`.
+  The reserved values do nothing.
 
 **Routing to the companion.**
 With `Companion`, each port belongs to either this controller or the companion, by `CONFIGFLAG` and `PORTSC.PO` (EHCI section 4.2.2).

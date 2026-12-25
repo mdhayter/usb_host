@@ -127,6 +127,7 @@ module usb_ehci_xact_tb;
     .reset_i          (port_reset),
     .suspend_i        (1'b0),
     .resume_i         (1'b0),
+    .test_i           (TestNone),
     .idle_i           (!link_busy),
     .disable_i        (disable_port),
     .babble_i         (eof2 && rsp.rx_active),
@@ -145,6 +146,8 @@ module usb_ehci_xact_tb;
     .tx_data_o        (src_data[0]),
     .tx_last_o        (src_last[0]),
     .tx_ack_i         (src_ack[0]),
+    .tx_done_i        (src_done[0]),
+    .tx_abort_i       (src_abort[0]),
     .utmi_ctrl_o      (ctrl),
     .line_state_i     (rsp.line_state),
     .host_disconnect_i(rsp.host_disconnect)

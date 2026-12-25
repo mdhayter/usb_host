@@ -192,6 +192,7 @@ module usb_ehci_usb
     .reset_i          (port_ctrl_i.reset),
     .suspend_i        (port_ctrl_i.suspend),
     .resume_i         (port_ctrl_i.resume),
+    .test_i           (port_ctrl_i.test),
     // usb_ehci_xact is ready when it has no transaction.
     .idle_i           (xreq_ready && !src_valid[1] && !link_busy),
     .disable_i        (port_disable_i),
@@ -212,6 +213,8 @@ module usb_ehci_usb
     .tx_data_o        (src_data[0]),
     .tx_last_o        (src_last[0]),
     .tx_ack_i         (src_ack[0]),
+    .tx_done_i        (src_done[0]),
+    .tx_abort_i       (src_abort[0]),
     .utmi_ctrl_o      (utmi_ctrl),
     .line_state_i     (utmi_rsp_i.line_state),
     .host_disconnect_i(utmi_rsp_i.host_disconnect)
@@ -238,9 +241,5 @@ module usb_ehci_usb
     .utmi_req_o,
     .utmi_rsp_i
   );
-
-  // The chirp is over when port control stops it.
-  logic unused_src;
-  assign unused_src = ^{src_done[0], src_abort[0]};
 
 endmodule
