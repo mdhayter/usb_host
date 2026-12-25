@@ -21,10 +21,12 @@ filesets:
       - rtl/usb_ehci_axi.sv
       - rtl/usb_ehci_cdc.sv
       - rtl/usb_ehci_core.sv
+      - rtl/usb_ehci_desc.sv
       - rtl/usb_ehci_dma_axi.sv
       - rtl/usb_ehci_dma_tlul.sv
       - rtl/usb_ehci_frame_timer.sv
       - rtl/usb_ehci_link.sv
+      - rtl/usb_ehci_mover.sv
       - rtl/usb_ehci_phy_mon.sv
       - rtl/usb_ehci_pktbuf.sv
       - rtl/usb_ehci_port_ctrl.sv

@@ -275,6 +275,9 @@ If profiling shows the descriptor reads limit throughput, a small cache of the n
   Inside the block they are bursts of 1 to 16 words: an address, a length, and a stream of words in each direction, with responses in order.
   Each word of a read is answered, and a write as a whole.
 - **A burst that is accepted is finished,** whatever happens to the controller, so that a reset by `USBCMD.HCRESET` can't break off an access on the bus: the back-end is not part of what it resets, and reports when it has nothing left.
+- **Data** (`usb_ehci_mover`): a packet's payload may start at any byte of memory, and starts at byte 0 of its slot, so the mover shifts it on the way.
+  Its bursts end at multiples of 64 bytes, and it sends the next one without waiting for the answer to the last.
+- **Descriptors** (`usb_ehci_desc`): one burst for each, or for the part of it that is written back.
 - **Two bus back-ends,** chosen by the design, behind the same burst interface:
   - **TL-UL host port `dma`** (the comportable `usb_ehci`, for Pavona tops), `usb_ehci_dma_tlul`: through `tlul_adapter_host`, with bus integrity on requests and checked on responses, 32 bits wide as Pavona's crossbar is.
     TL-UL has no bursts, so each burst becomes single 32-bit accesses, also from more than one burst at a time, and throughput is about outstanding requests × 4 bytes ÷ memory latency: keeping up with back-to-back bulk (about 53 Mbyte/s) needs about 13 outstanding reads at 1 us latency, and 4 at 300 ns.
