@@ -39,6 +39,7 @@ module usb_ehci_usb
   input  logic        port_disable_i,
   output port_state_t port_state_o,
   output logic        conn_change_o,
+  output logic        enable_change_o,
 
   output utmi_req_t   utmi_req_o,  // phy_reset is 0
   input  utmi_rsp_t   utmi_rsp_i
@@ -52,6 +53,7 @@ module usb_ehci_usb
   logic            rx_active, rx_valid, rx_end, rx_err, rx_busy;
   logic [7:0]      rx_data;
   logic [15:0]     time_left;
+  logic            eof2;
   utmi_req_t       utmi_ctrl;
 
   usb_ehci_xact u_xact (
@@ -98,6 +100,7 @@ module usb_ehci_usb
     .sof_en_i      (port_state_o.enabled),
     .speed_i       (port_state_o.speed),
     .time_left_o   (time_left),
+    .eof2_o        (eof2),
     .missed_o      (),
     .tx_valid_o    (src_valid[1]),
     .tx_data_o     (src_data[1]),
@@ -115,9 +118,12 @@ module usb_ehci_usb
     .power_i          (port_ctrl_i.power),
     .reset_i          (port_ctrl_i.reset),
     .disable_i        (port_disable_i),
+    // Also what began while we sent, which the link hides
+    .babble_i         (eof2 && utmi_rsp_i.rx_active),
     .connected_o      (port_state_o.connected),
     .conn_change_o,
     .enabled_o        (port_state_o.enabled),
+    .enable_change_o,
     .reset_busy_o     (port_state_o.reset_busy),
     .speed_o          (port_state_o.speed),
     .line_status_o    (port_state_o.line_status),

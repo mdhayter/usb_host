@@ -34,6 +34,7 @@ module usb_ehci_tb;
   localparam logic [31:0] Ccs = 32'h1;
   localparam logic [31:0] Csc = 32'h2;
   localparam logic [31:0] Ped = 32'h4;
+  localparam logic [31:0] Pedc = 32'h8;
   localparam logic [31:0] Oca = 32'h10;
   localparam logic [31:0] Occ = 32'h20;
   localparam logic [31:0] Pr = 32'h100;
@@ -230,7 +231,7 @@ module usb_ehci_tb;
   logic unused_bits;
   assign unused_bits = ^{alert_tx, comp_dp, comp_dn, comp_d, comp_oc, mem_writes,
                          mem_most, link_oe[6:0], rx_cmds, interrupted,
-                         host_gap, dev_busy, resets, keep_alives};
+                         host_gap, resets, keep_alives};
 
   localparam int unsigned DescLen = 18;
   localparam logic [7:0] DevDesc [DescLen] = '{
@@ -668,6 +669,44 @@ module usb_ehci_tb;
     set_address(7'd5);
   endtask
 
+  // A device that sends near the end of a microframe or frame: the port is disabled only if it
+  // still sends at EOF2.
+  task automatic test_babble();
+    logic [31:0] data;
+    int unsigned frame, byte_cycles, len, ends;
+    // In cycles of the PHY's clock
+    frame       = (speed == SpeedHigh) ? 7500 : 60_000;
+    byte_cycles = (speed == SpeedHigh) ? 1 : 40;
+    for (int unsigned i = 0; i < 4; i++) begin
+      // The end of its packet before the end of the frame, with room for the PHY's delays
+      ends = (speed == SpeedHigh) ? 40 : 150;
+      len  = $urandom_range(20, 5);
+      while (!(host_pkt && u_device.host_data[0] == 8'ha5)) @(negedge clk_usb);
+      if (i == 3) ends = 0;
+      repeat (frame - ends - len * byte_cycles - ((speed == SpeedHigh) ? 40 : 400)) begin
+        @(negedge clk_usb);
+      end
+      u_device.dev_data[0] = 8'h5a;
+      dev_len              = (i == 3) ? 100 : len;
+      dev_send             = 1'b1;
+      @(negedge clk_usb);
+      dev_send = 1'b0;
+      if (i < 3) begin
+        repeat (1000) @(negedge clk_usb);
+        check_port(Pp | Ccs | Ped | {4'h0, 2'(speed), 26'h0}, "a packet that ends in time");
+      end
+    end
+    wait_irq(StsPcd, 2000, "babble");
+    read_reg(USB_EHCI_PORTSC_0_OFFSET, data);
+    check((data & ~(LsK | LsJ)) == (Pp | Ccs | Pedc), $sformatf("babble: PORTSC is 0x%x", data));
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Pedc);
+    // It ends, and goes back to its pull-up.
+    while (dev_busy) @(negedge clk_usb);
+    repeat (200_000) @(negedge clk);
+    check_port(Pp | Ccs | LsJ, "PEDC cleared");
+    reset_port();
+  endtask
+
   // Stops the controller again and again in a transfer, near the end of a microframe, which must
   // not lose or repeat anything.
   task automatic test_stop();
@@ -783,6 +822,9 @@ module usb_ehci_tb;
     set_address(7'd0);
     control(64'h0012_0000_0100_0680, 18, 0);
 
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun);
+    test_babble();
+
     // The device goes away.
     attach = 1'b0;
     wait_irq(StsPcd, 50_000, "disconnect");
@@ -793,6 +835,7 @@ module usb_ehci_tb;
     // The other speeds, for the root-port transaction translator
     connect(SpeedFull);
     reset_port();
+    test_babble();
     attach = 1'b0;
     wait_irq(StsPcd, 50_000, "full-speed disconnect");
     write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Csc);

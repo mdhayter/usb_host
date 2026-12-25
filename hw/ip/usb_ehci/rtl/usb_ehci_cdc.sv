@@ -40,6 +40,7 @@ module usb_ehci_cdc
   input  logic [NumPorts-1:0]        port_disable_i,  // pulses
   output port_state_t [NumPorts-1:0] port_state_o,
   output logic [NumPorts-1:0]        conn_change_o,   // pulses
+  output logic [NumPorts-1:0]        enable_change_o,
 
   // USB side: the same signals at the frame timer, the ports and the transaction engine
   input  logic                       clk_usb_i,
@@ -61,7 +62,8 @@ module usb_ehci_cdc
   output port_ctrl_t [NumPorts-1:0]  usb_port_ctrl_o,
   output logic [NumPorts-1:0]        usb_port_disable_o,
   input  port_state_t [NumPorts-1:0] usb_port_state_i,
-  input  logic [NumPorts-1:0]        usb_conn_change_i
+  input  logic [NumPorts-1:0]        usb_conn_change_i,
+  input  logic [NumPorts-1:0]        usb_enable_change_i
 );
 
   //////////////////
@@ -149,16 +151,16 @@ module usb_ehci_cdc
 
   usb_ehci_state_sync #(
     .StateWidth(1 + 14 + $bits(usb_port_state_i)),
-    .EventWidth(1 + NumPorts)
+    .EventWidth(1 + 2 * NumPorts)
   ) u_to_bus (
     .clk_src_i (clk_usb_i),
     .rst_src_ni(rst_usb_ni),
     .state_i   ({!usb_halted_i, usb_frindex_i, usb_port_state_i}),
-    .event_i   ({usb_uframe_i, usb_conn_change_i}),
+    .event_i   ({usb_uframe_i, usb_conn_change_i, usb_enable_change_i}),
     .clk_dst_i (clk_i),
     .rst_dst_ni(rst_ni),
     .state_o   ({running, frindex_arrived, port_state_o}),
-    .event_o   ({uframe, conn_change_o}),
+    .event_o   ({uframe, conn_change_o, enable_change_o}),
     .update_o  (update)
   );
 

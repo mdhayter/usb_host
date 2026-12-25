@@ -14,6 +14,7 @@ module usb_ehci_portsc_tb;
   localparam logic [31:0] Ccs    = 32'h1;
   localparam logic [31:0] Csc    = 32'h2;
   localparam logic [31:0] Ped    = 32'h4;
+  localparam logic [31:0] Pedc   = 32'h8;
   localparam logic [31:0] Oca    = 32'h10;
   localparam logic [31:0] Occ    = 32'h20;
   localparam logic [31:0] Pr     = 32'h100;
@@ -35,6 +36,7 @@ module usb_ehci_portsc_tb;
   logic                         hc_reset = 1'b0;
   logic                         overcurrent = 1'b0;
   logic                         conn_change = 1'b0;
+  logic                         enable_change = 1'b0;
   port_state_t                  state = '0;
   logic                         we = 1'b0;
   logic [31:0]                  wdata = '0;
@@ -71,17 +73,18 @@ module usb_ehci_portsc_tb;
     usb_ehci_portsc #(
       .RootPortTt(i == 0)
     ) u_dut (
-      .clk_i         (clk),
-      .rst_ni        (rst_n),
-      .hc_reset_i    (hc_reset),
-      .reg2hw_i      (reg2hw),
-      .hw2reg_o      (hw2reg[i]),
-      .port_change_o (change[i]),
-      .overcurrent_i (overcurrent),
-      .port_ctrl_o   (ctrl[i]),
-      .port_disable_o(disable_port[i]),
-      .port_state_i  (state),
-      .conn_change_i (conn_change)
+      .clk_i          (clk),
+      .rst_ni         (rst_n),
+      .hc_reset_i     (hc_reset),
+      .reg2hw_i       (reg2hw),
+      .hw2reg_o       (hw2reg[i]),
+      .port_change_o  (change[i]),
+      .overcurrent_i  (overcurrent),
+      .port_ctrl_o    (ctrl[i]),
+      .port_disable_o (disable_port[i]),
+      .port_state_i   (state),
+      .conn_change_i  (conn_change),
+      .enable_change_i(enable_change)
     );
   end
 
@@ -219,7 +222,30 @@ module usb_ehci_portsc_tb;
     write(Pp | Pr, 1'b1);
     expect_value(Pp | Ccs | Pr | PsHigh, 0, "PED in a new reset");
 
+    // Babble, and its change bit
+    write(Pp, 1'b0);
+    enable_change = 1'b1;
+    report(Full, 1'b0);
+    enable_change = 1'b0;
+    expect_value(Pp | Ccs | Pedc | LsJ, 1, "disabled by babble");
+    write(Pp | Csc | Occ, 1'b0);
+    expect_value(Pp | Ccs | Pedc | LsJ, 0, "a write of 0 to PEDC");
+    we            = 1'b1;
+    wdata         = Pp | Pedc | Ped;
+    enable_change = 1'b1;
+    @(negedge clk);
+    we            = 1'b0;
+    enable_change = 1'b0;
+    expect_value(Pp | Ccs | Pedc | LsJ, 0, "a new one is kept");
+    write(Pp | Pedc, 1'b0);
+    expect_value(Pp | Ccs | LsJ, 0, "a write of 1 to PEDC");
+    enable_change = 1'b1;
+    report(High, 1'b0);
+    enable_change = 1'b0;
+    expect_value(Pp | Ccs | Pedc | Ped | PsHigh, 1, "babble before the power goes off");
+
     // Overcurrent turns the power off and ends the reset.
+    write(Pp | Pr, 1'b1);
     overcurrent = 1'b1;
     expect_value(Oca | Occ, 1, "overcurrent");
     check(ctrl[0].reset == 1'b0, "no reset without power");
@@ -238,7 +264,10 @@ module usb_ehci_portsc_tb;
     @(negedge clk);
     overcurrent = 1'b0;
     write(Pp | Pr, 1'b1);
-    expect_value(Pp | Ccs | Csc | Pr | Occ | PsHigh, 2, "before HCRESET");
+    enable_change = 1'b1;
+    @(negedge clk);
+    enable_change = 1'b0;
+    expect_value(Pp | Ccs | Csc | Pedc | Pr | Occ | PsHigh, 3, "before HCRESET");
     hc_reset = 1'b1;
     expect_value('0, 0, "in HCRESET");
     hc_reset = 1'b0;

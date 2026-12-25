@@ -27,10 +27,12 @@ module usb_ehci_port_ctrl
   // PORTSC
   input  logic         power_i,         // PP
   input  logic         reset_i,         // PR as software wrote it
-  input  logic         disable_i,       // pulse: software cleared PED, or an error did
+  input  logic         disable_i,       // pulse: software cleared PED
+  input  logic         babble_i,        // pulse: the device sends at the end of a (micro)frame
   output logic         connected_o,     // CCS
   output logic         conn_change_o,   // pulse for CSC
   output logic         enabled_o,       // PED, and SOFs are sent
+  output logic         enable_change_o, // pulse for PEDC: babble_i disabled the port
   output logic         reset_busy_o,    // PR as software reads it, until the reset has ended
   output usb_speed_e   speed_o,         // PSPD
   output logic [1:0]   line_status_o,   // LS: {D+, D-}, 0 while enabled
@@ -238,7 +240,7 @@ module usb_ehci_port_ctrl
         end else if (filter_q == ((speed_q == SpeedHigh) ? HighDisconnectCycles :
                                                            DisconnectCycles)) begin
           state_d = StDisconnected;
-        end else if (disable_i) begin
+        end else if (disable_i || babble_i) begin
           revert_d = (speed_q == SpeedHigh);
           speed_d  = low_q ? SpeedLow : SpeedFull;
           state_d  = StDisabled;
@@ -300,6 +302,8 @@ module usb_ehci_port_ctrl
                          (state_q == StResetEnd);
   assign speed_o       = speed_q;
   assign line_status_o = enabled_o ? 2'b00 : {line_state_i[0], line_state_i[1]};
+  // Not if a reset, the disconnect or the end of the power came in the same cycle
+  assign enable_change_o = enabled_o && babble_i && (state_d == StDisabled);
 
   ///////////////////////////
   // UTMI+ control signals //

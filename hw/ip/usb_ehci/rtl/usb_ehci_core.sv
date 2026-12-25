@@ -201,7 +201,7 @@ module usb_ehci_core
   usb_ehci_hw2reg_portsc_mreg_t portsc;
   port_ctrl_t                   port_ctrl;
   port_state_t                  port_state;
-  logic                         port_disable, conn_change;
+  logic                         port_disable, conn_change, enable_change;
   logic [NumPorts-1:0]          overcurrent;
 
   usb_ehci_portsc #(
@@ -209,15 +209,16 @@ module usb_ehci_core
   ) u_portsc (
     .clk_i,
     .rst_ni,
-    .hc_reset_i    (hc_reset),
-    .reg2hw_i      (reg2hw.portsc[0]),
-    .hw2reg_o      (portsc),
-    .port_change_o (port_change),
-    .overcurrent_i (overcurrent[0]),
-    .port_ctrl_o   (port_ctrl),
-    .port_disable_o(port_disable),
-    .port_state_i  (port_state),
-    .conn_change_i (conn_change)
+    .hc_reset_i     (hc_reset),
+    .reg2hw_i       (reg2hw.portsc[0]),
+    .hw2reg_o       (portsc),
+    .port_change_o  (port_change),
+    .overcurrent_i  (overcurrent[0]),
+    .port_ctrl_o    (port_ctrl),
+    .port_disable_o (port_disable),
+    .port_state_i   (port_state),
+    .conn_change_i  (conn_change),
+    .enable_change_i(enable_change)
   );
 
   always_comb begin
@@ -240,7 +241,7 @@ module usb_ehci_core
   logic [13:0] usb_frindex_w, usb_frindex;
   port_ctrl_t  usb_port_ctrl;
   port_state_t usb_port_state;
-  logic        usb_port_disable, usb_conn_change;
+  logic        usb_port_disable, usb_conn_change, usb_enable_change;
   logic [12:0] usb_buf_raddr, usb_buf_waddr;
   logic [7:0]  usb_buf_rdata, usb_buf_wdata;
   logic        usb_buf_we;
@@ -250,43 +251,45 @@ module usb_ehci_core
     .NumPorts(NumPorts)
   ) u_cdc (
     .clk_i,
-    .rst_ni            (rst_bus_n),
-    .usb_active_i      (usb_active),
-    .xreq_valid_i      (xreq_valid),
-    .xreq_ready_o      (xreq_ready),
-    .xreq_i            (xreq),
-    .xrsp_valid_o      (xrsp_valid),
-    .xrsp_ready_i      (xrsp_ready),
-    .xrsp_o            (xrsp),
-    .run_i             (run),
-    .halted_o          (halted),
-    .frindex_we_i      (reg2hw.frindex.qe),
-    .frindex_i         (reg2hw.frindex.q),
-    .frindex_o         (hw2reg.frindex.d),
-    .uframe_o          (uframe),
-    .rollover_o        (rollover),
-    .port_ctrl_i       (port_ctrl),
-    .port_disable_i    (port_disable),
-    .port_state_o      (port_state),
-    .conn_change_o     (conn_change),
+    .rst_ni             (rst_bus_n),
+    .usb_active_i       (usb_active),
+    .xreq_valid_i       (xreq_valid),
+    .xreq_ready_o       (xreq_ready),
+    .xreq_i             (xreq),
+    .xrsp_valid_o       (xrsp_valid),
+    .xrsp_ready_i       (xrsp_ready),
+    .xrsp_o             (xrsp),
+    .run_i              (run),
+    .halted_o           (halted),
+    .frindex_we_i       (reg2hw.frindex.qe),
+    .frindex_i          (reg2hw.frindex.q),
+    .frindex_o          (hw2reg.frindex.d),
+    .uframe_o           (uframe),
+    .rollover_o         (rollover),
+    .port_ctrl_i        (port_ctrl),
+    .port_disable_i     (port_disable),
+    .port_state_o       (port_state),
+    .conn_change_o      (conn_change),
+    .enable_change_o    (enable_change),
     .clk_usb_i,
-    .rst_usb_ni        (rst_usb_n),
-    .usb_xreq_valid_o  (usb_xreq_valid),
-    .usb_xreq_ready_i  (usb_xreq_ready),
-    .usb_xreq_o        (usb_xreq),
-    .usb_xrsp_valid_i  (usb_xrsp_valid),
-    .usb_xrsp_ready_o  (usb_xrsp_ready),
-    .usb_xrsp_i        (usb_xrsp),
-    .usb_run_o         (usb_run),
-    .usb_halted_i      (usb_halted),
-    .usb_frindex_we_o  (usb_frindex_we),
-    .usb_frindex_o     (usb_frindex_w),
-    .usb_frindex_i     (usb_frindex),
-    .usb_uframe_i      (usb_uframe),
-    .usb_port_ctrl_o   (usb_port_ctrl),
-    .usb_port_disable_o(usb_port_disable),
-    .usb_port_state_i  (usb_port_state),
-    .usb_conn_change_i (usb_conn_change)
+    .rst_usb_ni         (rst_usb_n),
+    .usb_xreq_valid_o   (usb_xreq_valid),
+    .usb_xreq_ready_i   (usb_xreq_ready),
+    .usb_xreq_o         (usb_xreq),
+    .usb_xrsp_valid_i   (usb_xrsp_valid),
+    .usb_xrsp_ready_o   (usb_xrsp_ready),
+    .usb_xrsp_i         (usb_xrsp),
+    .usb_run_o          (usb_run),
+    .usb_halted_i       (usb_halted),
+    .usb_frindex_we_o   (usb_frindex_we),
+    .usb_frindex_o      (usb_frindex_w),
+    .usb_frindex_i      (usb_frindex),
+    .usb_uframe_i       (usb_uframe),
+    .usb_port_ctrl_o    (usb_port_ctrl),
+    .usb_port_disable_o (usb_port_disable),
+    .usb_port_state_i   (usb_port_state),
+    .usb_conn_change_i  (usb_conn_change),
+    .usb_enable_change_i(usb_enable_change)
   );
 
   usb_ehci_pktbuf #(
@@ -316,31 +319,32 @@ module usb_ehci_core
   usb_ehci_usb #(
     .RootPortTt(RootPortTt)
   ) u_usb (
-    .clk_i         (clk_usb_i),
-    .rst_ni        (rst_usb_n),
-    .req_valid_i   (usb_xreq_valid),
-    .req_ready_o   (usb_xreq_ready),
-    .req_i         (usb_xreq),
-    .rsp_valid_o   (usb_xrsp_valid),
-    .rsp_ready_i   (usb_xrsp_ready),
-    .rsp_o         (usb_xrsp),
-    .buf_raddr_o   (usb_buf_raddr),
-    .buf_rdata_i   (usb_buf_rdata),
-    .buf_we_o      (usb_buf_we),
-    .buf_waddr_o   (usb_buf_waddr),
-    .buf_wdata_o   (usb_buf_wdata),
-    .run_i         (usb_run),
-    .halted_o      (usb_halted),
-    .frindex_we_i  (usb_frindex_we),
-    .frindex_i     (usb_frindex_w),
-    .frindex_o     (usb_frindex),
-    .uframe_o      (usb_uframe),
-    .port_ctrl_i   (usb_port_ctrl),
-    .port_disable_i(usb_port_disable),
-    .port_state_o  (usb_port_state),
-    .conn_change_o (usb_conn_change),
-    .utmi_req_o    (utmi_req),
-    .utmi_rsp_i    (utmi_rsp_i[0])
+    .clk_i          (clk_usb_i),
+    .rst_ni         (rst_usb_n),
+    .req_valid_i    (usb_xreq_valid),
+    .req_ready_o    (usb_xreq_ready),
+    .req_i          (usb_xreq),
+    .rsp_valid_o    (usb_xrsp_valid),
+    .rsp_ready_i    (usb_xrsp_ready),
+    .rsp_o          (usb_xrsp),
+    .buf_raddr_o    (usb_buf_raddr),
+    .buf_rdata_i    (usb_buf_rdata),
+    .buf_we_o       (usb_buf_we),
+    .buf_waddr_o    (usb_buf_waddr),
+    .buf_wdata_o    (usb_buf_wdata),
+    .run_i          (usb_run),
+    .halted_o       (usb_halted),
+    .frindex_we_i   (usb_frindex_we),
+    .frindex_i      (usb_frindex_w),
+    .frindex_o      (usb_frindex),
+    .uframe_o       (usb_uframe),
+    .port_ctrl_i    (usb_port_ctrl),
+    .port_disable_i (usb_port_disable),
+    .port_state_o   (usb_port_state),
+    .conn_change_o  (usb_conn_change),
+    .enable_change_o(usb_enable_change),
+    .utmi_req_o     (utmi_req),
+    .utmi_rsp_i     (utmi_rsp_i[0])
   );
 
   always_comb begin

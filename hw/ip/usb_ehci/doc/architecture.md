@@ -387,9 +387,12 @@ Each port has a state machine following EHCI section 4.2 and USB 2.0 section 11.
 `usb_ehci_port_ctrl` has the states up to enabled; suspend, resume, the test modes and the companion are still to come.
 It drives all of the port's UTMI+ control signals.
 `usb_ehci_portsc`, on the bus clock, is the register in front of it: the change bits, port power and overcurrent.
-Bits of `PORTSC` for what is still to come read 0, among them `PEDC`, which needs a check for a device that still sends at the end of a microframe.
+Bits of `PORTSC` for what is still to come read 0.
 
 - **Connect:** J or K on `LineState` for 2.5 us while the port is powered; `PORTSC.LS` shows the line so that software can recognise a low-speed device (K) before reset.
+- **Babble at the end of a frame:** a device that still sends 64 bit times before the end of a microframe, or at full and low speed 10 bit times before that of a frame, would disturb the SOF.
+  At this point (EOF2 of USB 2.0 section 11.2.5) the port is disabled and `PORTSC.PEDC` set.
+  No transaction starts that could still have an answer on the line then.
 - **Reset:** `PORTSC.PR` drives SE0.
   A K of more than 31 us is the device's chirp, and when it has ended the port sends pairs of K and J, 50 us each, until software clears `PR`; at least three pairs are sent.
   SE0 for 200 us then ends the reset with the port enabled at high speed.

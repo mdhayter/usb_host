@@ -20,7 +20,7 @@ module usb_ehci_frame_timer_tb;
   logic [13:0] frindex_wdata = '0;
   logic        sof_en = 1'b0;
   usb_speed_e  speed = SpeedHigh;
-  logic        halted, uframe_start;
+  logic        halted, uframe_start, eof2;
   logic [13:0] frindex;
   logic [15:0] time_left, missed;
   logic        tx_valid, tx_last;
@@ -51,6 +51,7 @@ module usb_ehci_frame_timer_tb;
     .sof_en_i      (sof_en),
     .speed_i       (speed),
     .time_left_o   (time_left),
+    .eof2_o        (eof2),
     .missed_o      (missed),
     .tx_valid_o    (tx_valid),
     .tx_data_o     (tx_data),
@@ -164,6 +165,8 @@ module usb_ehci_frame_timer_tb;
       check(uframe_start == (ref_run && ref_cycle == 0), "start of a microframe");
       check(halted == !ref_run, "halted");
       check(frindex == ref_index, "FRINDEX");
+      check(eof2 == (ref_run && ref_cycle == UframeCycles - (speed == SpeedHigh ? 8 : 50) &&
+                     (speed == SpeedHigh || ref_index[2:0] == 3'd0)), "EOF2");
       check(time_left == (ref_run ? 16'(ref_left()) : '0), $sformatf("time left %0d", time_left));
       if (uframe_start && sof_en && (speed == SpeedHigh || ref_index[2:0] == 3'd1)) begin
         sofs_due++;

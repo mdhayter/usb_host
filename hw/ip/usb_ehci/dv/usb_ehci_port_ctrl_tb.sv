@@ -18,6 +18,7 @@ module usb_ehci_port_ctrl_tb;
   logic        power = 1'b0;
   logic        port_reset = 1'b0;
   logic        disable_port = 1'b0;
+  logic        babble = 1'b0;
   logic        attach = 1'b0;
   usb_speed_e  speed = SpeedFull;
   logic        stall = 1'b0;
@@ -30,7 +31,7 @@ module usb_ehci_port_ctrl_tb;
   end
 
   // Port 0 has the translator, port 1 does not. They have a device model each.
-  logic       [1:0]      connected, conn_change, enabled, reset_busy;
+  logic       [1:0]      connected, conn_change, enabled, enable_change, reset_busy;
   usb_speed_e [1:0]      port_speed;
   logic       [1:0][1:0] line_status;
   logic       [1:0]      chirp_valid, chirp_last;
@@ -65,27 +66,29 @@ module usb_ehci_port_ctrl_tb;
     usb_ehci_port_ctrl #(
       .RootPortTt(p == 0)
     ) u_port (
-      .clk_i        (clk),
-      .rst_ni       (rst_n),
-      .power_i      (power),
-      .reset_i      (port_reset),
-      .disable_i    (disable_port),
-      .connected_o  (connected[p]),
-      .conn_change_o(conn_change[p]),
-      .enabled_o    (enabled[p]),
-      .reset_busy_o (reset_busy[p]),
-      .speed_o      (port_speed[p]),
-      .line_status_o(line_status[p]),
-      .tx_valid_o   (chirp_valid[p]),
-      .tx_data_o    (chirp_data[p]),
-      .tx_last_o    (chirp_last[p]),
-      .tx_ack_i     (src_ack[p][0]),
-      .utmi_ctrl_o  (ctrl[p]),
-      .line_state_i (rsp[p].line_state),
+      .clk_i            (clk),
+      .rst_ni           (rst_n),
+      .power_i          (power),
+      .reset_i          (port_reset),
+      .disable_i        (disable_port),
+      .babble_i         (babble),
+      .connected_o      (connected[p]),
+      .conn_change_o    (conn_change[p]),
+      .enabled_o        (enabled[p]),
+      .enable_change_o  (enable_change[p]),
+      .reset_busy_o     (reset_busy[p]),
+      .speed_o          (port_speed[p]),
+      .line_status_o    (line_status[p]),
+      .tx_valid_o       (chirp_valid[p]),
+      .tx_data_o        (chirp_data[p]),
+      .tx_last_o        (chirp_last[p]),
+      .tx_ack_i         (src_ack[p][0]),
+      .utmi_ctrl_o      (ctrl[p]),
+      .line_state_i     (rsp[p].line_state),
       .host_disconnect_i(rsp[p].host_disconnect)
     );
 
-    logic        halted, uframe_start;
+    logic        halted, uframe_start, eof2;
     logic [13:0] frindex;
     logic [15:0] time_left, missed;
     usb_ehci_frame_timer u_timer (
@@ -100,6 +103,7 @@ module usb_ehci_port_ctrl_tb;
       .sof_en_i      (enabled[p]),
       .speed_i       (port_speed[p]),
       .time_left_o   (time_left),
+      .eof2_o        (eof2),
       .missed_o      (missed),
       .tx_valid_o    (sof_valid[p]),
       .tx_data_o     (sof_data[p]),
@@ -169,7 +173,7 @@ module usb_ehci_port_ctrl_tb;
       rsp[p].line_state      = stuck_k ? LineStateK : phy_rsp[p].line_state ^ flip;
       rsp[p].host_disconnect = phy_rsp[p].host_disconnect ^ flip[0];
     end
-    assign unused_bits[p] = ^{halted, uframe_start, frindex, time_left, missed, src_ack[p][2],
+    assign unused_bits[p] = ^{halted, uframe_start, frindex, time_left, eof2, missed, src_ack[p][2],
                               src_done[p][2], src_done[p][0], src_abort[p][2], src_abort[p][0],
                               rx_active, rx_valid, rx_data, rx_end, rx_err, rx_busy, host_busy,
                               dev_busy, host_len, host_gap};
@@ -460,6 +464,32 @@ module usb_ehci_port_ctrl_tb;
     reset_port(3000);
     wait_us(2);
     check_ports(1'b1, 1'b1, SpeedLow, "a low-speed device does not chirp");
+
+    // Babble disables the port, and says so only then.
+    babble = 1'b1;
+    #1;
+    check(enable_change == 2'b01, "babble, on the port that is enabled");
+    @(negedge clk);
+    check(enable_change == 2'b00, "no change on a disabled port");
+    babble = 1'b0;
+    check_ports(1'b1, 1'b0, SpeedLow, "disabled by babble");
+    reset_port(3000);
+    wait_us(2);
+    check_ports(1'b1, 1'b1, SpeedLow, "enabled after babble");
+    disable_port = 1'b1;
+    #1;
+    check(enable_change == 2'b00, "no change when software disables the port");
+    disable_port = 1'b0;
+    babble       = 1'b1;
+    port_reset   = 1'b1;
+    #1;
+    check(enable_change == 2'b00, "a reset goes before babble");
+    port_reset = 1'b0;
+    power      = 1'b0;
+    #1;
+    check(enable_change == 2'b00, "the end of the power goes before babble");
+    @(negedge clk);
+    babble = 1'b0;
 
     for (int p = 0; p < 2; p++) begin
       check(broken_rules[p] == 0, "no broken rules");

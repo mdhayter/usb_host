@@ -37,55 +37,58 @@ module usb_ehci_cdc_tb;
     logic        run, halted, frindex_we, uframe, rollover;
     logic [13:0] frindex_w, frindex;
     port_ctrl_t  port_ctrl, usb_port_ctrl;
-    logic        port_disable, conn_change;
+    logic        port_disable, conn_change, enable_change;
     port_state_t port_state, usb_port_state;
     logic        usb_xreq_valid, usb_xreq_ready, usb_xrsp_valid, usb_xrsp_ready;
     logic        usb_run, usb_halted, usb_frindex_we, usb_uframe, usb_port_disable;
-    logic        usb_conn_change;
+    logic        usb_conn_change, usb_enable_change;
     logic [13:0] usb_frindex_w, usb_frindex;
 
     usb_ehci_cdc u_dut (
-      .clk_i             (clk),
-      .rst_ni            (rst_n),
-      .usb_active_i      (usb_active),
-      .xreq_valid_i      (xreq_valid),
-      .xreq_ready_o      (xreq_ready),
-      .xreq_i            (xreq),
-      .xrsp_valid_o      (xrsp_valid),
-      .xrsp_ready_i      (xrsp_ready),
-      .xrsp_o            (xrsp),
-      .run_i             (run),
-      .halted_o          (halted),
-      .frindex_we_i      (frindex_we),
-      .frindex_i         (frindex_w),
-      .frindex_o         (frindex),
-      .uframe_o          (uframe),
-      .rollover_o        (rollover),
-      .port_ctrl_i       (port_ctrl),
-      .port_disable_i    (port_disable),
-      .port_state_o      (port_state),
-      .conn_change_o     (conn_change),
-      .clk_usb_i         (clk_usb),
-      .rst_usb_ni        (rst_usb_n),
-      .usb_xreq_valid_o  (usb_xreq_valid),
-      .usb_xreq_ready_i  (usb_xreq_ready),
-      .usb_xreq_o        (usb_xreq),
-      .usb_xrsp_valid_i  (usb_xrsp_valid),
-      .usb_xrsp_ready_o  (usb_xrsp_ready),
-      .usb_xrsp_i        (usb_xrsp),
-      .usb_run_o         (usb_run),
-      .usb_halted_i      (usb_halted),
-      .usb_frindex_we_o  (usb_frindex_we),
-      .usb_frindex_o     (usb_frindex_w),
-      .usb_frindex_i     (usb_frindex),
-      .usb_uframe_i      (usb_uframe),
-      .usb_port_ctrl_o   (usb_port_ctrl),
-      .usb_port_disable_o(usb_port_disable),
-      .usb_port_state_i  (usb_port_state),
-      .usb_conn_change_i (usb_conn_change)
+      .clk_i              (clk),
+      .rst_ni             (rst_n),
+      .usb_active_i       (usb_active),
+      .xreq_valid_i       (xreq_valid),
+      .xreq_ready_o       (xreq_ready),
+      .xreq_i             (xreq),
+      .xrsp_valid_o       (xrsp_valid),
+      .xrsp_ready_i       (xrsp_ready),
+      .xrsp_o             (xrsp),
+      .run_i              (run),
+      .halted_o           (halted),
+      .frindex_we_i       (frindex_we),
+      .frindex_i          (frindex_w),
+      .frindex_o          (frindex),
+      .uframe_o           (uframe),
+      .rollover_o         (rollover),
+      .port_ctrl_i        (port_ctrl),
+      .port_disable_i     (port_disable),
+      .port_state_o       (port_state),
+      .conn_change_o      (conn_change),
+      .enable_change_o    (enable_change),
+      .clk_usb_i          (clk_usb),
+      .rst_usb_ni         (rst_usb_n),
+      .usb_xreq_valid_o   (usb_xreq_valid),
+      .usb_xreq_ready_i   (usb_xreq_ready),
+      .usb_xreq_o         (usb_xreq),
+      .usb_xrsp_valid_i   (usb_xrsp_valid),
+      .usb_xrsp_ready_o   (usb_xrsp_ready),
+      .usb_xrsp_i         (usb_xrsp),
+      .usb_run_o          (usb_run),
+      .usb_halted_i       (usb_halted),
+      .usb_frindex_we_o   (usb_frindex_we),
+      .usb_frindex_o      (usb_frindex_w),
+      .usb_frindex_i      (usb_frindex),
+      .usb_uframe_i       (usb_uframe),
+      .usb_port_ctrl_o    (usb_port_ctrl),
+      .usb_port_disable_o (usb_port_disable),
+      .usb_port_state_i   (usb_port_state),
+      .usb_conn_change_i  (usb_conn_change),
+      .usb_enable_change_i(usb_enable_change)
     );
 
     logic [15:0] time_left, missed;
+    logic        eof2;
     logic        sof_valid, sof_last;
     logic [7:0]  sof_data;
     usb_ehci_frame_timer #(
@@ -102,6 +105,7 @@ module usb_ehci_cdc_tb;
       .sof_en_i      (1'b0),
       .speed_i       (SpeedHigh),
       .time_left_o   (time_left),
+      .eof2_o        (eof2),
       .missed_o      (missed),
       .tx_valid_o    (sof_valid),
       .tx_data_o     (sof_data),
@@ -111,7 +115,7 @@ module usb_ehci_cdc_tb;
       .tx_abort_i    (1'b0)
     );
     logic unused_timer;
-    assign unused_timer = ^{time_left, missed, sof_valid, sof_data, sof_last};
+    assign unused_timer = ^{time_left, eof2, missed, sof_valid, sof_data, sof_last};
 
     // As usb_ehci_reset makes it
     logic       active_usb, active_sync;
@@ -277,21 +281,27 @@ module usb_ehci_cdc_tb;
     // A port //
     ////////////
 
-    int unsigned disables, changes;
+    int unsigned disables, changes, enable_changes;
     always_ff @(posedge clk_usb or negedge rst_usb_n) begin
       if (!rst_usb_n) disables <= 0;
       else disables <= disables + 32'(usb_port_disable);
     end
     always_ff @(posedge clk or negedge rst_n) begin
-      if (!rst_n) changes <= 0;
-      else changes <= changes + 32'(conn_change);
+      if (!rst_n) begin
+        changes        <= 0;
+        enable_changes <= 0;
+      end else begin
+        changes        <= changes + 32'(conn_change);
+        enable_changes <= enable_changes + 32'(enable_change);
+      end
     end
 
     task automatic test_port();
-      int unsigned before_disables, before_changes;
+      int unsigned before_disables, before_changes, before_enables;
       for (int unsigned i = 0; i < 50; i++) begin
         before_disables = disables;
         before_changes  = changes;
+        before_enables  = enable_changes;
         // Many changes: the last one must arrive.
         repeat ($urandom_range(12, 1)) begin
           @(negedge clk);
@@ -306,9 +316,11 @@ module usb_ehci_cdc_tb;
         end
         // The event comes with the state of its cycle.
         usb_conn_change          = i[1];
+        usb_enable_change        = i[3];
         usb_port_state.connected = i[2];
         @(negedge clk_usb);
-        usb_conn_change = 1'b0;
+        usb_conn_change   = 1'b0;
+        usb_enable_change = 1'b0;
         if (i[1]) begin
           while (!conn_change) @(negedge clk);
           check(port_state.connected == i[2], "the state with an event");
@@ -319,6 +331,7 @@ module usb_ehci_cdc_tb;
         check(port_state == usb_port_state, "port state");
         check(disables - before_disables == 32'(i[0]), "disable pulses");
         check(changes - before_changes == 32'(i[1]), "connect change pulses");
+        check(enable_changes - before_enables == 32'(i[3]), "enable change pulses");
       end
     endtask
 
@@ -364,6 +377,7 @@ module usb_ehci_cdc_tb;
       port_disable    = 1'b0;
       usb_port_state  = '0;
       usb_conn_change = 1'b0;
+      usb_enable_change = 1'b0;
       repeat (5) @(negedge clk);
       rst_usb_n = 1'b1;
       rst_n     = 1'b1;

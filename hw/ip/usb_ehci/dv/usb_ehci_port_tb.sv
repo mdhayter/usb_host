@@ -36,6 +36,7 @@ module usb_ehci_port_tb;
   logic            enabled, low_on_full;
   usb_speed_e      port_speed;
   logic [15:0]     time_left, missed;
+  logic            eof2;
   logic            uframe_start;
   logic [13:0]     frindex;
   logic [2:0]      src_valid, src_last, src_ack, src_done, src_abort;
@@ -93,6 +94,7 @@ module usb_ehci_port_tb;
     .sof_en_i      (enabled),
     .speed_i       (port_speed),
     .time_left_o   (time_left),
+    .eof2_o        (eof2),
     .missed_o      (missed),
     .tx_valid_o    (src_valid[1]),
     .tx_data_o     (src_data[1]),
@@ -102,7 +104,7 @@ module usb_ehci_port_tb;
     .tx_abort_i    (src_abort[1])
   );
 
-  logic       connected, conn_change, reset_busy;
+  logic       connected, conn_change, enable_change, reset_busy;
   logic [1:0] line_status;
   usb_ehci_port_ctrl u_port (
     .clk_i            (clk),
@@ -110,8 +112,10 @@ module usb_ehci_port_tb;
     .power_i          (1'b1),
     .reset_i          (port_reset),
     .disable_i        (1'b0),
+    .babble_i         (eof2 && rsp.rx_active),
     .connected_o      (connected),
     .conn_change_o    (conn_change),
+    .enable_change_o  (enable_change),
     .enabled_o        (enabled),
     .reset_busy_o     (reset_busy),
     .speed_o          (port_speed),
@@ -242,6 +246,11 @@ module usb_ehci_port_tb;
       if (errors < 30) $display("ERROR at %0t: %s (%s)", $time, what, speed.name());
     end
   endtask
+
+  // A device that keeps to the rules is never on the line at EOF2.
+  always @(negedge clk) begin
+    if (enable_change) check(1'b0, "a transaction reaches EOF2");
+  end
 
   ////////////////
   // The device //

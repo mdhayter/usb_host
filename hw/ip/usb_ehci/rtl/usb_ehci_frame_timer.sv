@@ -38,6 +38,7 @@ module usb_ehci_frame_timer
   // Cycles after this one until the port's next SOF is due, or until the timer halts. 0 while
   // halted
   output logic [15:0] time_left_o,
+  output logic        eof2_o,       // pulse: a device that still sends now is a babbler
   output logic [15:0] missed_o,     // SOFs that were due and not sent, or not whole (rolling)
 
   // To the link
@@ -48,6 +49,11 @@ module usb_ehci_frame_timer
   input  logic        tx_done_i,
   input  logic        tx_abort_i
 );
+
+  // EOF2: 64 bit times before the end of a microframe at high speed, and 10 before that of a frame
+  // at the others (USB 2.0 table 11-3), which count in bit times of full speed
+  localparam logic [12:0] HighEof2 = 13'd8;
+  localparam logic [12:0] FullEof2 = 13'd50;
 
   typedef enum logic [1:0] {
     StIdle,
@@ -112,6 +118,11 @@ module usb_ehci_frame_timer
       end
     end
   end
+
+  // Not at the end of a microframe in which only the timer stops, where a full- or low-speed device
+  // may still send.
+  assign eof2_o = (speed_i == SpeedHigh) ? (cnt_q == UframeCycles - HighEof2) :
+                  (cnt_q == UframeCycles - FullEof2 && frindex_q[2:0] == 3'd0);
 
   //////////
   // SOFs //
