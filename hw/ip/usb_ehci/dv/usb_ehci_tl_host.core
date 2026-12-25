@@ -1,0 +1,20 @@
+CAPI=2:
+# Copyright Mark Hayter.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+name: "lowrisc:dv:usb_ehci_tl_host"
+description: "TL-UL host with tasks for register accesses, for the unit tests of usb_ehci"
+filesets:
+  files_dv:
+    depend:
+      - lowrisc:ip:tlul
+      - lowrisc:tlul:adapter_host
+      - lowrisc:tlul:headers
+    files:
+      - usb_ehci_tl_host.sv
+    file_type: systemVerilogSource
+
+targets:
+  default:
+    filesets:
+      - files_dv

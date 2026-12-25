@@ -127,6 +127,7 @@ A DMA access received an error response; the controller has halted.
 #### iaa
 
 The asynchronous schedule has advanced after software rang the doorbell (`USBCMD.IAAD`).
+It is reported like `usbint`.
 
 ### Alerts
 

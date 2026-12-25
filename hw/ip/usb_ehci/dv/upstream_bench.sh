@@ -71,17 +71,17 @@ mapfile -t names < <(sed 's#.*/##; s#\.v$##' "$soc/sources.txt")
 
 startup='^reg write (04 (61|41)|07 08|0a 06|0d 03|10 03)$'
 
-# simulate VARIANT FILE...: runs the testbench on these files, and compares its log.
+# simulate VARIANT ARG...: runs the testbench on these files and options of iverilog, and compares
+# its log.
 simulate() {
   local dir=$build/run-$1
   shift
   # The testbench reads the memories' contents from its directory.
   cp -r "$soc" "$dir"
   cd "$dir"
-  # -gsupported-assertions: skip the concurrent ones. -s: without it, the modules in rtl/ that the
-  # bench doesn't use would be tops too.
-  iverilog -g2012 -gsupported-assertions -s tb_host_bench -I . -I "$prim_rtl" -o bench.vvp "$bench/tb_host_bench.v" \
-    "$bench/ulpi_phy_model.v" top.v "$@" > build.log 2>&1 || {
+  # -gsupported-assertions: skip the concurrent ones.
+  iverilog -g2012 -gsupported-assertions -s tb_host_bench -I . -I "$prim_rtl" -o bench.vvp \
+    "$bench/tb_host_bench.v" "$bench/ulpi_phy_model.v" top.v "$@" > build.log 2>&1 || {
     cat build.log
     return 1
   }
@@ -121,11 +121,9 @@ declare -A pids
 simulate vendored "${files[@]}" > "$build/vendored.log" 2>&1 &
 pids[vendored]=$!
 if [[ ${#wrapped[@]} -gt 0 ]]; then
-  rtl=("$generic_rtl"/prim_flop.sv "$generic_rtl"/prim_flop_2sync.sv "$ip"/rtl/*_pkg.sv)
-  for f in "$ip"/rtl/*.sv; do
-    [[ $f == *_pkg.sv ]] || rtl+=("$f")
-  done
-  simulate rewritten "${rtl[@]}" "${rewritten[@]}" > "$build/rewritten.log" 2>&1 &
+  # -y: only the modules that the wrappers use
+  simulate rewritten -y "$ip/rtl" -y "$generic_rtl" -Y .sv "$ip/rtl/usb_ehci_pkg.sv" \
+    "${rewritten[@]}" > "$build/rewritten.log" 2>&1 &
   pids[rewritten]=$!
 fi
 failed=0

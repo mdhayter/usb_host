@@ -15,10 +15,13 @@ filesets:
     files:
       - rtl/usb_ehci_reg_pkg.sv
       - rtl/usb_ehci_reg_top.sv
+      - rtl/usb_ehci.sv
+      - rtl/usb_ehci_core.sv
       - rtl/usb_ehci_frame_timer.sv
       - rtl/usb_ehci_link.sv
       - rtl/usb_ehci_phy_mon.sv
       - rtl/usb_ehci_port_ctrl.sv
+      - rtl/usb_ehci_regs.sv
       - rtl/usb_ehci_ulpi.sv
       - rtl/usb_ehci_xact.sv
     file_type: systemVerilogSource
@@ -38,7 +41,7 @@ targets:
   sim:
     <<: *default_target
     default_tool: verilator
-    toplevel: usb_ehci_link
+    toplevel: usb_ehci
     tools:
       verilator:
         mode: lint-only

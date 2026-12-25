@@ -4,7 +4,7 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is not complete: `rtl/` has the link layer for one port, from the transaction engine to the ULPI adapter, and nothing above it yet.
+The block is not complete: `rtl/` has the link layer for one port, from the transaction engine to the ULPI adapter, and the registers, with nothing between the two yet.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -129,7 +129,12 @@ Registers whose fields the controller changes in ways reggen cannot express are 
 `USBSTS` is an ordinary `rw1c` register with hardware set.
 
 The EHCI interrupt is a Pavona status interrupt: `INTR_STATE.EHCI` follows (`USBSTS` and `USBINTR`) after the interrupt threshold, and is cleared by clearing the `USBSTS` bits.
-EHCI's interrupt threshold (`USBCMD.ITC`) delays `USBINT` and `USBERRINT` to the end of a microframe count; the other interrupts are immediate.
+EHCI's interrupt threshold (`USBCMD.ITC`) delays `USBINT`, `USBERRINT` and `IAA` to the end of a microframe count (EHCI sections 4.15.1 and 4.15.2.3); the other interrupts are immediate.
+The `USBSTS` bits themselves are set only then, so software that polls sees them when the interrupt would come.
+When the controller halts, no microframe ends any more, and what waits is shown at once.
+
+Two modules hold what the generated registers don't do: `usb_ehci_regs` has the behaviour of the operational registers, and `usb_ehci_core` joins the registers to the rest of the controller.
+`usb_ehci` is the core with its DMA on TL-UL.
 
 `PORTSC` has room for eight ports (`MaxPorts`), because the root-port transaction translator puts `USBMODE` where the ninth `PORTSC` would be, as the controllers that introduced it do.
 

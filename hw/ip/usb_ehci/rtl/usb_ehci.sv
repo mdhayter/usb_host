@@ -1,0 +1,114 @@
+// Copyright Mark Hayter.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+//
+// USB 2.0 EHCI host controller with its DMA on TL-UL. See ../doc/architecture.md.
+
+`include "prim_assert.sv"
+
+module usb_ehci
+  import usb_ehci_pkg::*;
+  import usb_ehci_reg_pkg::*;
+#(
+  parameter int unsigned NumPorts   = 1,
+  parameter int unsigned NumSlots   = 4,     // 1024-byte packet buffer slots
+  parameter int unsigned IsoLead    = 1,     // microframes
+  parameter bit          Companion  = 1'b0,
+  parameter bit          RootPortTt = 1'b1,
+  parameter logic [NumAlerts-1:0] AlertAsyncOn = {NumAlerts{1'b1}},
+  // Number of cycles a differential skew is tolerated on the alert signal
+  parameter int unsigned AlertSkewCycles = 1
+) (
+  input  logic                                      clk_i,
+  input  logic                                      rst_ni,
+  input  logic                                      clk_usb_i,  // the first port's PHY; may stop
+  input  logic                                      rst_usb_ni,
+  // Scan
+  input  logic                                      scan_rst_ni,
+  input  prim_mubi_pkg::mubi4_t                     scanmode_i,
+
+  // Registers (named tl_d_*, as in any block that also has a host port)
+  input  tlul_pkg::tl_h2d_t                         tl_d_i,
+  output tlul_pkg::tl_d2h_t                         tl_d_o,
+
+  // DMA
+  output tlul_pkg::tl_h2d_t                         dma_tl_h_o,
+  input  tlul_pkg::tl_d2h_t                         dma_tl_h_i,
+
+  // Alerts and interrupts
+  input  prim_alert_pkg::alert_rx_t [NumAlerts-1:0] alert_rx_i,
+  output prim_alert_pkg::alert_tx_t [NumAlerts-1:0] alert_tx_o,
+  output logic                                      intr_ehci_o,
+  output logic                                      intr_phy_lost_o,
+
+  // Root-hub ports, in the clk_usb_i domain (usb_overcurrent_i is asynchronous)
+  output utmi_req_t [NumPorts-1:0]                  utmi_req_o,
+  input  utmi_rsp_t [NumPorts-1:0]                  utmi_rsp_i,
+  input  logic [NumPorts-1:0]                       usb_overcurrent_i,
+
+  // The companion controller's ports, in the clk_usb_i domain
+  input  logic [NumPorts-1:0]                       companion_tx_d_i,
+  input  logic [NumPorts-1:0]                       companion_tx_se0_i,
+  input  logic [NumPorts-1:0]                       companion_tx_oe_i,
+  output logic [NumPorts-1:0]                       companion_rx_dp_o,
+  output logic [NumPorts-1:0]                       companion_rx_dn_o,
+  output logic [NumPorts-1:0]                       companion_rx_d_o,
+  input  logic [NumPorts-1:0]                       companion_power_i,
+  output logic [NumPorts-1:0]                       companion_overcurrent_o
+);
+
+  if (Companion) begin : gen_no_companion
+    $error("usb_ehci: there is no companion interface yet");
+  end
+
+  usb_ehci_core #(
+    .NumPorts       (NumPorts),
+    .NumSlots       (NumSlots),
+    .IsoLead        (IsoLead),
+    .RootPortTt     (RootPortTt),
+    .AlertAsyncOn   (AlertAsyncOn),
+    .AlertSkewCycles(AlertSkewCycles)
+  ) u_core (
+    .clk_i,
+    .rst_ni,
+    .clk_usb_i,
+    .rst_usb_ni,
+    .tl_d_i,
+    .tl_d_o,
+    .dma_intg_err_i(1'b0),
+    .alert_rx_i,
+    .alert_tx_o,
+    .intr_ehci_o,
+    .intr_phy_lost_o,
+    .utmi_req_o,
+    .utmi_rsp_i,
+    .usb_overcurrent_i
+  );
+
+  // The DMA port is idle until there is a DMA engine.
+  assign dma_tl_h_o = tlul_pkg::TL_H2D_DEFAULT;
+
+  // Without a companion its line stays idle (J).
+  assign companion_rx_dp_o       = '1;
+  assign companion_rx_dn_o       = '0;
+  assign companion_rx_d_o        = '1;
+  assign companion_overcurrent_o = '0;
+
+  logic unused_inputs;
+  assign unused_inputs = ^{scan_rst_ni, scanmode_i, dma_tl_h_i, companion_tx_d_i,
+                           companion_tx_se0_i, companion_tx_oe_i, companion_power_i};
+
+  ////////////////
+  // Assertions //
+  ////////////////
+
+  `ASSERT_KNOWN(TlDValidKnown_A, tl_d_o.d_valid)
+  `ASSERT_KNOWN(TlAReadyKnown_A, tl_d_o.a_ready)
+  `ASSERT_KNOWN(DmaAValidKnown_A, dma_tl_h_o.a_valid)
+  `ASSERT_KNOWN(DmaDReadyKnown_A, dma_tl_h_o.d_ready)
+  `ASSERT_KNOWN(AlertTxKnown_A, alert_tx_o)
+  `ASSERT_KNOWN(IntrEhciKnown_A, intr_ehci_o)
+  `ASSERT_KNOWN(IntrPhyLostKnown_A, intr_phy_lost_o)
+  `ASSERT_KNOWN(UtmiReqKnown_A, utmi_req_o, clk_usb_i, !rst_usb_ni)
+
+endmodule
