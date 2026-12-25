@@ -57,7 +57,7 @@ module ulpi_link (
 
   utmi_req_t  utmi_req;
   utmi_rsp_t  utmi_rsp;
-  logic [7:0] func_q, otg_q;
+  logic [7:0] func_q, otg_q, ulpi_oe;
   logic       ctrl_write, ctrl_wait_q, ctrl_done;
   logic       adapter_done, tx_lost;
   logic       first_q, sending_q, last_q;  // last_q: the last byte is taken, and STP follows
@@ -66,7 +66,7 @@ module ulpi_link (
   logic       rx_active_q;
 
   usb_ehci_ulpi #(
-    .ExternalVbus(1'b0)
+    .PhyCfg(UlpiPhyUsb3300)
   ) u_ulpi (
     .rst_ni        (!rst),
     .clk_i         (clk),
@@ -83,9 +83,11 @@ module ulpi_link (
     .ulpi_nxt_i    (nxt_i),
     .ulpi_data_i   (data_i),
     .ulpi_data_o   (data_o),
-    .ulpi_data_oe_o(data_oe),
+    .ulpi_data_oe_o(ulpi_oe),
     .ulpi_stp_o    (stp_o)
   );
+
+  assign data_oe = ulpi_oe[7];  // all bits are the same outside the serial mode
 
   // Software's writes of the control registers. One is done when the adapter has no more to write.
   assign ctrl_write = reg_we && (reg_addr == UlpiRegFuncCtrl || reg_addr == UlpiRegOtgCtrl);

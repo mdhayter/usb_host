@@ -29,7 +29,8 @@ module usb_ehci_ulpi_tb;
   logic [7:0]  reg_wdata = '0;
   logic        reg_done;
   logic [7:0]  reg_rdata;
-  logic        dir, nxt, stp, link_oe;
+  logic        dir, nxt, stp;
+  logic [7:0]  link_oe;
   logic [7:0]  link_data, phy_data;
   logic        noise = 1'b0;
   logic        break_packet = 1'b0;
@@ -82,7 +83,7 @@ module usb_ehci_ulpi_tb;
     .ulpi_nxt_o    (nxt),
     .ulpi_stp_i    (stp),
     .ulpi_data_i   (link_data),
-    .ulpi_data_oe_i(link_oe),
+    .ulpi_data_oe_i(link_oe[7]),
     .ulpi_data_o   (phy_data),
     .utmi_req_o    (phy_req),
     .utmi_rsp_i    (always_on ? on_rsp : phy_rsp),
@@ -126,6 +127,8 @@ module usb_ehci_ulpi_tb;
     .keep_alives_o(keep_alives),
     .errors_o     (broken_rules)
   );
+
+  always @(negedge clk) check(link_oe == 8'h00 || link_oe == 8'hff, "all of the bus or none");
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) lost <= 0;

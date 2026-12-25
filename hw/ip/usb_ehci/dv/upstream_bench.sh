@@ -31,6 +31,7 @@ pavona=${PAVONA:-$repo/../pavona}
 prim_rtl=$pavona/hw/ip/prim/rtl
 [[ -f $prim_rtl/prim_assert.sv ]] || die "no Pavona checkout at $pavona: set PAVONA"
 prim_rtl=$(cd "$prim_rtl" && pwd)
+generic_rtl=$prim_rtl/../../prim_generic/rtl
 for tool in git python3 iverilog vvp; do
   command -v "$tool" > /dev/null || die "no $tool in PATH"
 done
@@ -120,7 +121,7 @@ declare -A pids
 simulate vendored "${files[@]}" > "$build/vendored.log" 2>&1 &
 pids[vendored]=$!
 if [[ ${#wrapped[@]} -gt 0 ]]; then
-  rtl=("$ip"/rtl/*_pkg.sv)
+  rtl=("$generic_rtl"/prim_flop.sv "$generic_rtl"/prim_flop_2sync.sv "$ip"/rtl/*_pkg.sv)
   for f in "$ip"/rtl/*.sv; do
     [[ $f == *_pkg.sv ]] || rtl+=("$f")
   done

@@ -132,6 +132,22 @@ package usb_ehci_pkg;
   parameter logic [5:0] UlpiRegOtgCtrl   = 6'h0a;
   parameter logic [5:0] UlpiRegIntEnRise = 6'h0d;
   parameter logic [5:0] UlpiRegIntEnFall = 6'h10;
+  // And those that it reads
+  parameter logic [5:0] UlpiRegIntStatus = 6'h13;
+  parameter logic [5:0] UlpiRegDebug     = 6'h15;
+
+  // What the adapter must know about a ULPI PHY. Each is named for what the PHY does.
+  typedef struct packed {
+    logic external_vbus;  // set DrvVbusExternal with DrvVbus: a supply outside the PHY drives VBUS
+    logic serial_mode;    // the PHY has the 6-pin full- and low-speed serial mode
+  } ulpi_phy_cfg_t;
+
+  // A PHY that is only known to follow ULPI 1.1, where the serial mode is optional
+  parameter ulpi_phy_cfg_t UlpiPhyDefault = '{external_vbus: 1'b1, serial_mode: 1'b0};
+  // TI TUSB1210: its CPEN pin, for the supply's switch, needs both bits (SLLSE09J section 7.5.11).
+  parameter ulpi_phy_cfg_t UlpiPhyTusb1210 = '{external_vbus: 1'b1, serial_mode: 1'b1};
+  // Microchip USB3300: its CPEN pin is on with either bit (DS00001783C section 6.1.5).
+  parameter ulpi_phy_cfg_t UlpiPhyUsb3300 = '{external_vbus: 1'b0, serial_mode: 1'b1};
 
   // CRC5 of a token's 11 bits (address and endpoint, or frame number), as sent in bits 7:3 of the
   // token's last byte: x^5 + x^2 + 1, least significant bit first, from all ones, inverted (USB 2.0

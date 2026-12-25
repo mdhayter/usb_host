@@ -26,7 +26,14 @@
 //   speed is kept here too: it counts from STP, and the client can't see when that is. A packet of
 //   one byte is taken before the PHY has its TXCMD.
 //
-// Not here yet: the exit from low power mode (suspend_n) and the serial mode (serial_*).
+// The serial mode, for a companion: while serial_en is high the PHY is in its 6-pin serial mode,
+// and the adapter passes the serial_* signals on, with a register in each direction.
+// - It leaves the mode for a short time to write a control register, for reg_req_i, and when the
+//   PHY reports a change of VBUS. It waits for the end of the companion's packet first. Meanwhile
+//   the companion sees the line as it was, and what it sends is lost.
+// - No packets can be sent while serial_en is high.
+//
+// Not here yet: the exit from low power mode (suspend_n).
 //
 // Timing at the pads, all from the rising edge (USB3300: input setup 5.0 ns and hold 0 ns, output
 // delay 2.0 to 5.0 ns):
@@ -43,11 +50,13 @@
 // Derived from gateware/rtl/usb/ulpi_link.v in github.com/elixir-hls/atomvm-tang25k-usb-host at
 // ed95c0125da7 (hw/vendor/elixir_hls_usb_host/rtl/ulpi_link.v), restyled and changed for usb_ehci.
 
+`include "prim_assert.sv"
+
 module usb_ehci_ulpi
   import usb_ehci_pkg::*;
 #(
-  // Whether an external supply, and not the PHY's own charge pump, drives VBUS (DrvVbusExternal)
-  parameter bit ExternalVbus = 1'b1
+  // The PHY on the board: one of the UlpiPhy* values, or the board's own
+  parameter ulpi_phy_cfg_t PhyCfg = UlpiPhyDefault
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
@@ -66,12 +75,12 @@ module usb_ehci_ulpi
   output logic        reg_done_o,
   output logic [7:0]  reg_rdata_o,
 
-  // Pads. The bidirectional buffers are outside; ulpi_data_oe_o is their output enable.
+  // Pads. The bidirectional buffers are outside; ulpi_data_oe_o has their output enables.
   input  logic        ulpi_dir_i,
   input  logic        ulpi_nxt_i,
   input  logic [7:0]  ulpi_data_i,
   output logic [7:0]  ulpi_data_o,
-  output logic        ulpi_data_oe_o,
+  output logic [7:0]  ulpi_data_oe_o,
   output logic        ulpi_stp_o
 );
 
@@ -84,7 +93,10 @@ module usb_ehci_ulpi
     StTxCmd,
     StPacket,
     StDrop,
-    StStp
+    StStp,
+    StSerialEnter,
+    StSerial,
+    StSerialExit
   } state_e;
 
   // Cycles in StStp. The PHY can still show the last byte's NXT right after STP, and a TXCMD
@@ -103,6 +115,15 @@ module usb_ehci_ulpi
   // From the write of the Reset bit until DIR low means that the PHY's reset is over. The PHY
   // raises DIR for the reset (ULPI 1.1 section 3.5), and the specification does not say how soon.
   localparam logic [5:0] PhyResetWait = '1;
+  // The PHY has not entered the serial mode if DIR stays low for this long.
+  localparam logic [5:0] MaxSerialWait = '1;
+  // The adapter leaves the serial mode after this many cycles at the earliest, when DIR is no
+  // longer high for an RX CMD from before the mode.
+  localparam logic [5:0] MinSerialStay = 6'd8;
+  // Interface Control: ClockSuspendM, to keep the clock in the serial mode, and with the bit that
+  // enters the mode. The PHY clears that bit when it leaves.
+  localparam logic [7:0] IfcCtrlIdle   = 8'h08;
+  localparam logic [7:0] IfcCtrlSerial = 8'h09;
 
   /////////////////////////
   // Pad input registers //
@@ -134,24 +155,28 @@ module usb_ehci_ulpi
   localparam logic [NumCtrl-1:0][5:0] CtrlAddr = {
     UlpiRegIntEnFall, UlpiRegIntEnRise, UlpiRegOtgCtrl, UlpiRegIfcCtrl, UlpiRegFuncCtrl
   };
-  // RX CMDs for a change of VbusValid and HostDisconnect
-  localparam logic [7:0] IntEnable = 8'h03;
-
   logic [NumCtrl-1:0][7:0] ctrl_want, ctrl_q, ctrl_d;  // the values wanted, and those in the PHY
   logic [NumCtrl-1:0]      ctrl_valid_q, ctrl_valid_d;
   logic                    ctrl_pend;
   logic [2:0]              ctrl_pick;  // the first register to write
   logic                    phy_ok_q, phy_ok_d;  // the PHY's own reset at the start is done
+  ulpi_phy_cfg_t           phy_cfg;  // a copy, since Icarus Verilog can't take PhyCfg's members
+  logic                    serial_want;
+  logic [7:0]              int_enable;
+
+  assign phy_cfg     = PhyCfg;
+  assign serial_want = phy_cfg.serial_mode && utmi_req_i.serial_en;
+  // RX CMDs for a change of VbusValid and, for the controller, HostDisconnect
+  assign int_enable = {6'h00, 1'b1, !serial_want};
 
   assign ctrl_want = {
-    IntEnable,
-    IntEnable,
+    int_enable,
+    int_enable,
     // UseExternalVbusIndicator, DrvVbusExternal, DrvVbus, ChrgVbus, DischrgVbus, DmPulldown,
     // DpPulldown, IdPullup
-    {1'b0, utmi_req_i.drv_vbus && ExternalVbus, utmi_req_i.drv_vbus, 2'b00,
+    {1'b0, utmi_req_i.drv_vbus && phy_cfg.external_vbus, utmi_req_i.drv_vbus, 2'b00,
      utmi_req_i.dm_pulldown, utmi_req_i.dp_pulldown, 1'b0},
-    // ClockSuspendM, to keep the clock in the serial mode, and nothing else
-    8'h08,
+    IfcCtrlIdle,
     // SuspendM, Reset, OpMode, TermSelect, XcvrSelect
     {1'b0, utmi_req_i.suspend_n, 1'b0, utmi_req_i.op_mode, utmi_req_i.term_select,
      utmi_req_i.xcvr_select}
@@ -172,12 +197,20 @@ module usb_ehci_ulpi
   // Transmit //
   //////////////
 
+  // What a register access is for
+  typedef enum logic [1:0] {
+    AccCtrl,    // a control register
+    AccReg,     // reg_req_i
+    AccSerial,  // entering the serial mode
+    AccStatus   // the PHY's status after the serial mode
+  } acc_kind_e;
+
   state_e      state_q, state_d;
   logic        drive_en_q, drive_en_d;
   logic [7:0]  data_out_q, data_out_d;
   logic        stp_q, stp_d;
   // The register access in progress
-  logic        acc_ctrl_q, acc_ctrl_d;    // for a control register, not for reg_req_i
+  acc_kind_e   acc_kind_q, acc_kind_d;
   logic [2:0]  acc_idx_q, acc_idx_d;      // which control register
   logic        acc_we_q, acc_we_d;
   logic [5:0]  acc_addr_q, acc_addr_d;
@@ -197,6 +230,12 @@ module usb_ehci_ulpi
   logic [10:0] pkt_wait_q, pkt_wait_d;    // StTxCmd, StPacket: cycles without NXT
   logic        rd_turn_q, rd_turn_d;      // StReadWait: the turnaround is seen, the data comes next
   logic [5:0]  wait_cnt_q, wait_cnt_d;
+  logic        ser_drive_q, ser_drive_d;  // DATA2 to DATA0 are the companion's
+  logic        ser_int;                   // the PHY reports a change of VBUS
+  // What must be read after the serial mode, since the PHY doesn't promise RX CMDs for what has
+  // changed: the line state in the Debug register, and VBUS in USB Interrupt Status
+  logic        line_pend_q, line_pend_d;
+  logic        vbus_pend_q, vbus_pend_d;
 
   // The adapter may start only when it owns the bus and no turnaround is pending.
   logic bus_free, raw, tx_start;
@@ -204,10 +243,14 @@ module usb_ehci_ulpi
   assign raw      = (utmi_req_i.op_mode == OpModeRaw);
   // A new packet waits for everything else.
   assign tx_start = (state_q == StIdle) && bus_free && phy_ok_q && !resend_q && !ctrl_pend &&
-                    (tx_gap_q == '0) && !reg_pend_q;
+                    (tx_gap_q == '0) && !line_pend_q && !vbus_pend_q && !reg_pend_q &&
+                    !serial_want;
 
+  // In the serial mode DIR is high, and the PHY drives only DATA7 to DATA3.
+  logic bus_oe;
+  assign bus_oe         = drive_en_q && !ulpi_dir_i && !dir_q;
   assign ulpi_data_o    = data_out_q;
-  assign ulpi_data_oe_o = drive_en_q && !ulpi_dir_i && !dir_q;
+  assign ulpi_data_oe_o = {{5{bus_oe}}, {3{bus_oe || ser_drive_q}}};
   assign ulpi_stp_o     = stp_q;
 
   // An assign and not an always_comb with a default, for Icarus Verilog: with a client whose
@@ -228,7 +271,7 @@ module usb_ehci_ulpi
     ctrl_d       = ctrl_q;
     ctrl_valid_d = ctrl_valid_q;
     phy_ok_d     = phy_ok_q;
-    acc_ctrl_d   = acc_ctrl_q;
+    acc_kind_d   = acc_kind_q;
     acc_idx_d    = acc_idx_q;
     acc_we_d     = acc_we_q;
     acc_addr_d   = acc_addr_q;
@@ -248,6 +291,9 @@ module usb_ehci_ulpi
     pkt_wait_d   = pkt_wait_q;
     rd_turn_d    = rd_turn_q;
     wait_cnt_d   = wait_cnt_q;
+    ser_drive_d  = ser_drive_q;
+    line_pend_d  = line_pend_q;
+    vbus_pend_d  = vbus_pend_q;
 
     if (reg_req_i && !reg_pend_q) begin
       reg_pend_d  = 1'b1;
@@ -257,8 +303,8 @@ module usb_ehci_ulpi
     end
 
     unique case (state_q)
-      // Ready, in this order, for an interrupted packet, a control register, another register and a
-      // new packet
+      // Ready, in this order, for an interrupted packet, a control register, the status after the
+      // serial mode, another register, the serial mode and a new packet
       StIdle: begin
         data_out_d = TxCmdNoop;  // while the adapter owns the bus
         drive_en_d = 1'b1;
@@ -268,7 +314,7 @@ module usb_ehci_ulpi
             data_out_d = txcmd_q;
             state_d    = StTxCmd;
           end else if (!phy_ok_q || ctrl_pend) begin
-            acc_ctrl_d = 1'b1;
+            acc_kind_d = AccCtrl;
             acc_we_d   = 1'b1;
             // Before anything else the PHY must be reset through Function Control (ULPI 1.1 section
             // 3.5).
@@ -277,12 +323,23 @@ module usb_ehci_ulpi
             acc_wdata_d = ctrl_want[acc_idx_d] | (phy_ok_q ? 8'h00 : 8'h20);
             data_out_d  = {TxCmdRegWrite, acc_addr_d};
             state_d     = StRegCmd;
+          end else if (vbus_pend_q || line_pend_q) begin
+            acc_kind_d = AccStatus;
+            acc_we_d   = 1'b0;
+            data_out_d = {TxCmdRegRead, vbus_pend_q ? UlpiRegIntStatus : UlpiRegDebug};
+            state_d    = StRegCmd;
           end else if (reg_pend_q) begin
-            acc_ctrl_d  = 1'b0;
+            acc_kind_d  = AccReg;
             acc_we_d    = reg_we_q;
             acc_addr_d  = reg_addr_q;
             acc_wdata_d = reg_wdata_q;
             data_out_d  = {reg_we_q ? TxCmdRegWrite : TxCmdRegRead, reg_addr_q};
+            state_d     = StRegCmd;
+          end else if (serial_want) begin
+            acc_kind_d  = AccSerial;
+            acc_we_d    = 1'b1;
+            acc_wdata_d = IfcCtrlSerial;
+            data_out_d  = {TxCmdRegWrite, UlpiRegIfcCtrl};
             state_d     = StRegCmd;
           end else if (tx_start && utmi_req_i.tx_valid) begin
             txcmd_d    = raw ? TxCmdNoPid : txcmd_packet(pid_e'(utmi_req_i.tx_data[3:0]));
@@ -322,9 +379,11 @@ module usb_ehci_ulpi
           stp_d      = 1'b1;
           wait_cnt_d = '0;
           state_d    = StStp;
-          if (!acc_ctrl_q) begin
+          if (acc_kind_q == AccReg) begin
             reg_pend_d = 1'b0;
             reg_done_d = 1'b1;
+          end else if (acc_kind_q == AccSerial) begin
+            state_d = StSerialEnter;
           end else if (!phy_ok_q) begin
             state_d = StPhyReset;
           end else begin
@@ -351,10 +410,16 @@ module usb_ehci_ulpi
             rd_turn_d = 1'b1;
           end
         end else if (rd_turn_q && dir_q && dir_q2) begin
-          reg_rdata_d = data_in_q;
-          reg_pend_d  = 1'b0;
-          reg_done_d  = 1'b1;
-          state_d     = StIdle;
+          state_d = StIdle;
+          if (acc_kind_q == AccStatus) begin
+            // The receive side takes it. VBUS first, and then the line state
+            vbus_pend_d = 1'b0;
+            line_pend_d = vbus_pend_q;
+          end else begin
+            reg_rdata_d = data_in_q;
+            reg_pend_d  = 1'b0;
+            reg_done_d  = 1'b1;
+          end
         end else if (!dir_q && !ulpi_dir_i && rd_turn_q) begin
           state_d = StIdle;  // the bus came back without data: try again
         end
@@ -412,6 +477,55 @@ module usb_ehci_ulpi
         end
       end
 
+      // Waiting for DIR to stay high. The PHY may send an RX CMD before it enters the mode, which
+      // takes two cycles.
+      StSerialEnter: begin
+        wait_cnt_d = wait_cnt_q + 6'd1;
+        if (ulpi_dir_i) begin
+          wait_cnt_d = '0;
+          if (dir_q && dir_q2) begin
+            ser_drive_d = 1'b1;
+            state_d     = StSerial;
+          end
+        end else if (dir_q) begin
+          vbus_pend_d = 1'b1;  // that RX CMD was not looked at
+        end else if (wait_cnt_q == MaxSerialWait) begin
+          state_d = StIdle;  // try again
+        end
+      end
+
+      // The companion has the line
+      StSerial: begin
+        data_out_d = {5'b00000, utmi_req_i.serial_tx_se0, utmi_req_i.serial_tx_d,
+                      utmi_req_i.serial_tx_oe};
+        if (!ulpi_dir_i) begin
+          // Not the serial mode yet, but more than one RX CMD before it
+          vbus_pend_d = 1'b1;
+          data_out_d  = TxCmdNoop;
+          ser_drive_d = 1'b0;
+          wait_cnt_d  = '0;
+          state_d     = StSerialEnter;
+        end else if (wait_cnt_q != MinSerialStay) begin
+          wait_cnt_d = wait_cnt_q + 6'd1;
+        end else if (!serial_want || (!utmi_req_i.serial_tx_oe &&
+                                      (ctrl_pend || reg_pend_q || vbus_pend_q ||
+                                       ser_int))) begin
+          data_out_d = TxCmdNoop;
+          stp_d      = 1'b1;
+          state_d    = StSerialExit;
+        end
+      end
+
+      // STP until the PHY has released the bus (ULPI 1.1 figure 54)
+      StSerialExit: begin
+        stp_d       = ulpi_dir_i;
+        vbus_pend_d = 1'b1;
+        if (!ulpi_dir_i) begin
+          ser_drive_d = 1'b0;
+          state_d     = StIdle;
+        end
+      end
+
       default: state_d = StIdle;
     endcase
 
@@ -447,7 +561,7 @@ module usb_ehci_ulpi
       ctrl_q       <= '0;
       ctrl_valid_q <= '0;
       phy_ok_q     <= 1'b0;
-      acc_ctrl_q   <= 1'b0;
+      acc_kind_q   <= AccCtrl;
       acc_idx_q    <= '0;
       acc_we_q     <= 1'b0;
       acc_addr_q   <= '0;
@@ -466,6 +580,9 @@ module usb_ehci_ulpi
       pkt_wait_q   <= '0;
       rd_turn_q    <= 1'b0;
       wait_cnt_q   <= '0;
+      ser_drive_q  <= 1'b0;
+      line_pend_q  <= 1'b0;
+      vbus_pend_q  <= 1'b0;
     end else begin
       state_q      <= state_d;
       drive_en_q   <= drive_en_d;
@@ -474,7 +591,7 @@ module usb_ehci_ulpi
       ctrl_q       <= ctrl_d;
       ctrl_valid_q <= ctrl_valid_d;
       phy_ok_q     <= phy_ok_d;
-      acc_ctrl_q   <= acc_ctrl_d;
+      acc_kind_q   <= acc_kind_d;
       acc_idx_q    <= acc_idx_d;
       acc_we_q     <= acc_we_d;
       acc_addr_q   <= acc_addr_d;
@@ -493,12 +610,63 @@ module usb_ehci_ulpi
       pkt_wait_q   <= pkt_wait_d;
       rd_turn_q    <= rd_turn_d;
       wait_cnt_q   <= wait_cnt_d;
+      ser_drive_q  <= ser_drive_d;
+      line_pend_q  <= line_pend_d;
+      vbus_pend_q  <= vbus_pend_d;
     end
   end
 
   assign tx_lost_o   = tx_lost_q;
   assign reg_done_o  = reg_done_q;
   assign reg_rdata_o = reg_rdata_q;
+
+  /////////////////////////
+  // Serial mode receive //
+  /////////////////////////
+
+  // In the serial mode DATA6 to DATA3 are RX_RCV, RX_DM, RX_DP and INT, and not synchronous to the
+  // clock.
+  logic ser_rcv, ser_dm, ser_dp, ser_int_level;
+  // The synchronizers' outputs are those signals, and not what was on the bus before them.
+  logic ser_live_q, ser_live_d;
+  // INT is news: it has been low since it was last acted on, or VBUS had changed then. A PHY whose
+  // INT stays high can't keep the adapter out of the serial mode.
+  logic ser_armed_q, ser_armed_d;
+  logic vbus_changed;
+  logic ser_rcv_q, ser_rcv_d;
+
+  prim_flop_2sync #(
+    .Width(4)
+  ) u_serial_sync (
+    .clk_i,
+    .rst_ni,
+    .d_i(ulpi_data_i[6:3]),
+    .q_o({ser_rcv, ser_dm, ser_dp, ser_int_level})
+  );
+
+  assign ser_live_d  = (state_q == StSerial) && ulpi_dir_i && dir_q && dir_q2;
+  always_comb begin
+    ser_armed_d = ser_armed_q;
+    if (vbus_changed || (ser_live_q && !ser_int_level)) begin
+      ser_armed_d = 1'b1;
+    end else if (ser_int && state_d == StSerialExit) begin
+      ser_armed_d = 1'b0;
+    end
+  end
+  assign ser_int     = ser_live_q && ser_armed_q && ser_int_level;
+  assign ser_rcv_d   = ser_live_q ? ser_rcv : ser_rcv_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      ser_live_q  <= 1'b0;
+      ser_armed_q <= 1'b1;
+      ser_rcv_q   <= 1'b0;
+    end else begin
+      ser_live_q  <= ser_live_d;
+      ser_armed_q <= ser_armed_d;
+      ser_rcv_q   <= ser_rcv_d;
+    end
+  end
 
   /////////////
   // Receive //
@@ -514,8 +682,15 @@ module usb_ehci_ulpi
   logic       rx_valid_q, rx_valid_d;
   logic       rx_err_q, rx_err_d;
 
-  assign phy_byte  = dir_q && dir_q2;
+  // What the bus carries is ULPI's, and not the serial mode's
+  logic       sync_mode;
+  assign sync_mode = (state_q != StSerialEnter) && (state_q != StSerial) &&
+                     (state_q != StSerialExit);
+  assign phy_byte  = dir_q && dir_q2 && sync_mode;
   assign read_byte = (state_q == StReadWait) && rd_turn_q;
+  // For the serial mode's INT: the status read after the mode shows another VBUS than the last one
+  assign vbus_changed = read_byte && dir_q && dir_q2 && (acc_kind_q == AccStatus) && vbus_pend_q &&
+                        (data_in_q[1] != (rx_cmd_q[3:2] == VbusStateValid));
 
   always_comb begin
     rx_cmd_d    = rx_cmd_q;
@@ -524,7 +699,7 @@ module usb_ehci_ulpi
     rx_valid_d  = 1'b0;
     rx_err_d    = rx_err_q;
 
-    if (dir_q && !dir_q2 && nxt_q && phy_ok_q) begin
+    if (dir_q && !dir_q2 && nxt_q && phy_ok_q && sync_mode) begin
       rx_active_d = 1'b1;  // NXT in the turnaround: a packet starts
       rx_err_d    = 1'b0;
     end
@@ -543,6 +718,17 @@ module usb_ehci_ulpi
           rx_err_d = 1'b0;
         end
       end
+    end
+    if (read_byte && dir_q && dir_q2 && acc_kind_q == AccStatus) begin
+      if (vbus_pend_q) begin
+        rx_cmd_d[3:2] = data_in_q[1] ? VbusStateValid : 2'b00;
+      end else begin
+        rx_cmd_d[1:0] = data_in_q[1:0];
+      end
+    end
+    if (ser_live_q) begin
+      rx_cmd_d[1:0] = {ser_dm, ser_dp};
+      rx_cmd_d[5:4] = 2'b00;
     end
     if (!dir_q) begin
       rx_active_d = 1'b0;  // the PHY released the bus: the packet is over
@@ -577,10 +763,16 @@ module usb_ehci_ulpi
     utmi_rsp_o.line_state      = rx_cmd[1:0];
     utmi_rsp_o.vbus_valid      = (rx_cmd[3:2] == VbusStateValid);
     utmi_rsp_o.host_disconnect = (rx_cmd[5:4] == RxEventDisconnect);
+    // The line as the PHY last gave it, in either mode
+    utmi_rsp_o.serial_rx_dp    = rx_cmd[0];
+    utmi_rsp_o.serial_rx_dm    = rx_cmd[1];
+    utmi_rsp_o.serial_rx_d     = ser_rcv_q;
   end
 
   logic unused_req;
-  assign unused_req = ^{utmi_req_i.phy_reset, utmi_req_i.serial_en, utmi_req_i.serial_tx_oe,
-                        utmi_req_i.serial_tx_d, utmi_req_i.serial_tx_se0};
+  assign unused_req = utmi_req_i.phy_reset;
+
+  // A companion needs a PHY with the serial mode.
+  `ASSERT(SerialSupported_A, !utmi_req_i.serial_en || phy_cfg.serial_mode)
 
 endmodule
