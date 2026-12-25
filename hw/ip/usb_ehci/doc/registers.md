@@ -389,20 +389,20 @@ USB status (EHCI 1.0 section 2.3.2). Write 1 to clear the interrupt bits.
 {"reg": [{"name": "usbint", "bits": 1, "attr": ["rw1c"], "rotate": -90}, {"name": "usberrint", "bits": 1, "attr": ["rw1c"], "rotate": -90}, {"name": "pcd", "bits": 1, "attr": ["rw1c"], "rotate": -90}, {"name": "flr", "bits": 1, "attr": ["rw1c"], "rotate": -90}, {"name": "hse", "bits": 1, "attr": ["rw1c"], "rotate": -90}, {"name": "iaa", "bits": 1, "attr": ["rw1c"], "rotate": -90}, {"bits": 6}, {"name": "hchalted", "bits": 1, "attr": ["ro"], "rotate": -90}, {"name": "reclamation", "bits": 1, "attr": ["ro"], "rotate": -90}, {"name": "pss", "bits": 1, "attr": ["ro"], "rotate": -90}, {"name": "ass", "bits": 1, "attr": ["ro"], "rotate": -90}, {"bits": 16}], "config": {"lanes": 1, "fontsize": 10, "vspace": 130}}
 ```
 
-|  Bits  |  Type  |  Reset  | Name        | Description                                                                                                                |
-|:------:|:------:|:-------:|:------------|:---------------------------------------------------------------------------------------------------------------------------|
-| 31:16  |        |         |             | Reserved                                                                                                                   |
-|   15   |   ro   |   0x0   | ass         | Asynchronous schedule status: the asynchronous schedule is running.                                                        |
-|   14   |   ro   |   0x0   | pss         | Periodic schedule status: the periodic schedule is running.                                                                |
-|   13   |   ro   |   0x0   | reclamation | Reclamation: used by software to detect an empty asynchronous schedule.                                                    |
-|   12   |   ro   |   0x1   | hchalted    | HC halted: the controller has stopped (USBCMD.RS is 0, or an internal error).                                              |
-|  11:6  |        |         |             | Reserved                                                                                                                   |
-|   5    |  rw1c  |   0x0   | iaa         | Interrupt on async advance: set when USBCMD.IAAD was set and the asynchronous schedule has advanced.                       |
-|   4    |  rw1c  |   0x0   | hse         | Host system error: a DMA access received an error response. The controller halts; DMA_ERR_ADDR holds the address.          |
-|   3    |  rw1c  |   0x0   | flr         | Frame list rollover: FRINDEX passed the end of the frame list.                                                             |
-|   2    |  rw1c  |   0x0   | pcd         | Port change detect: a port's connect, enable or overcurrent status changed, or a resume was detected.                      |
-|   1    |  rw1c  |   0x0   | usberrint   | USB error interrupt: a transaction ended in an error.                                                                      |
-|   0    |  rw1c  |   0x0   | usbint      | USB interrupt: a transfer descriptor with its interrupt-on-complete bit set has completed, or a short packet was received. |
+|  Bits  |  Type  |  Reset  | Name        | Description                                                                                                                       |
+|:------:|:------:|:-------:|:------------|:----------------------------------------------------------------------------------------------------------------------------------|
+| 31:16  |        |         |             | Reserved                                                                                                                          |
+|   15   |   ro   |   0x0   | ass         | Asynchronous schedule status: the asynchronous schedule is running.                                                               |
+|   14   |   ro   |   0x0   | pss         | Periodic schedule status: the periodic schedule is running.                                                                       |
+|   13   |   ro   |   0x0   | reclamation | Reclamation: used by software to detect an empty asynchronous schedule.                                                           |
+|   12   |   ro   |   0x1   | hchalted    | HC halted: the controller has stopped (USBCMD.RS is 0, or an internal error).                                                     |
+|  11:6  |        |         |             | Reserved                                                                                                                          |
+|   5    |  rw1c  |   0x0   | iaa         | Interrupt on async advance: set, at the interrupt threshold, when USBCMD.IAAD was set and the asynchronous schedule has advanced. |
+|   4    |  rw1c  |   0x0   | hse         | Host system error: a DMA access received an error response. The controller halts; DMA_ERR_ADDR holds the address.                 |
+|   3    |  rw1c  |   0x0   | flr         | Frame list rollover: FRINDEX passed the end of the frame list.                                                                    |
+|   2    |  rw1c  |   0x0   | pcd         | Port change detect: a port's connect, enable or overcurrent status changed, or a resume was detected.                             |
+|   1    |  rw1c  |   0x0   | usberrint   | USB error interrupt: a transaction ended in an error.                                                                             |
+|   0    |  rw1c  |   0x0   | usbint      | USB interrupt: a transfer descriptor with its interrupt-on-complete bit set has completed, or a short packet was received.        |
 
 ## USBINTR
 USB interrupt enable (EHCI 1.0 section 2.3.3): one enable for each interrupt bit in USBSTS.
@@ -642,5 +642,4 @@ Without RootPortTt it reads 0 and ignores writes.
 |:------:|:------:|:-------:|:-------|:---------------------------------------------------------------------------------------------------------------------------------|
 |  31:2  |        |         |        | Reserved                                                                                                                         |
 |  1:0   |   rw   |   0x0   | cm     | Controller mode. 3: host. This controller is always a host; software writes 3, and other values are accepted and have no effect. |
-
 <!-- END CMDGEN -->

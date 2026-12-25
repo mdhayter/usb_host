@@ -67,15 +67,17 @@ See [what it shows](hw/ip/usb_ehci/doc/architecture.md#steps) and what it doesn'
 
 ## Generated files
 
-The register and interface documentation is generated with Pavona's `regtool` from a Pavona checkout, whose Python environment provides its dependencies:
+The register block and its documentation are generated with Pavona's `regtool` from a Pavona checkout, whose Python environment provides its dependencies:
 
 ```sh
 PAVONA=$HOME/pavona/pavona
+$PAVONA/.venv/bin/python $PAVONA/util/regtool.py -r -t hw/ip/usb_ehci/rtl hw/ip/usb_ehci/data/usb_ehci.hjson
 $PAVONA/.venv/bin/python $PAVONA/util/regtool.py -d hw/ip/usb_ehci/data/usb_ehci.hjson
 $PAVONA/.venv/bin/python $PAVONA/util/regtool.py --interfaces hw/ip/usb_ehci/data/usb_ehci.hjson
 ```
 
-The output goes between the `BEGIN CMDGEN` and `END CMDGEN` markers in `doc/registers.md` and `doc/interfaces.md`.
+The first makes `rtl/usb_ehci_reg_pkg.sv` and `rtl/usb_ehci_reg_top.sv`.
+The output of the others goes between the `BEGIN CMDGEN` and `END CMDGEN` markers in `doc/registers.md` and `doc/interfaces.md`.
 
 The imported RTL is refreshed with Pavona's `vendor.py`, which also applies the patches:
 

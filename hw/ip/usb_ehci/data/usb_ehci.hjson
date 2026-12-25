@@ -33,6 +33,9 @@
     {clock: "clk_i", reset: "rst_ni", primary: true},
     {clock: "clk_usb_i", reset: "rst_usb_ni"}
   ],
+  // USBCMD.HCRESET makes a reset of its own in each clock domain.
+  scan:       "true",
+  scan_reset: "true",
   bus_interfaces: [
     { protocol: "tlul", direction: "device" }
     { protocol: "tlul", direction: "host", name: "dma" }
@@ -314,7 +317,7 @@
             Bits for ports above NumPorts read 0.
             ''',
       swaccess: "ro",
-      hwaccess: "hwo",
+      hwaccess: "hrw",
       // Set by the PHYs: the value depends on what is attached.
       tags: ["excl:CsrAllTests:CsrExclCheck"],
       fields: [
@@ -607,7 +610,7 @@
         }
         { bits: "5",
           name: "iaa",
-          desc: "Interrupt on async advance: set when USBCMD.IAAD was set and the asynchronous schedule has advanced.",
+          desc: "Interrupt on async advance: set, at the interrupt threshold, when USBCMD.IAAD was set and the asynchronous schedule has advanced.",
           resval: "0"
         }
         { bits: "12",
@@ -639,7 +642,7 @@
     { name: "USBINTR",
       desc: "USB interrupt enable (EHCI 1.0 section 2.3.3): one enable for each interrupt bit in USBSTS.",
       swaccess: "rw",
-      hwaccess: "hro",
+      hwaccess: "hrw",  // USBCMD.HCRESET sets it to its reset value
       fields: [
         { bits: "0", name: "usbint_en",    desc: "Enable USBSTS.USBINT.",    resval: "0" }
         { bits: "1", name: "usberrint_en", desc: "Enable USBSTS.USBERRINT.", resval: "0" }
@@ -682,7 +685,7 @@
     { name: "PERIODICLISTBASE",
       desc: "Periodic frame list base address (EHCI 1.0 section 2.3.6), 4 KiB aligned.",
       swaccess: "rw",
-      hwaccess: "hro",
+      hwaccess: "hrw",  // USBCMD.HCRESET sets it to its reset value
       fields: [
         { bits: "31:12",
           name: "base",
@@ -715,7 +718,7 @@
             Software sets it after configuring the controller; ports are then routed to this controller until a port's PORTSC.PO hands the port over.
             ''',
       swaccess: "rw",
-      hwaccess: "hro",
+      hwaccess: "hrw",  // USBCMD.HCRESET sets it to its reset value
       fields: [
         { bits: "0",
           name: "cf",
@@ -860,7 +863,7 @@
             Without RootPortTt it reads 0 and ignores writes.
             ''',
       swaccess: "rw",
-      hwaccess: "hro",
+      hwaccess: "hrw",  // USBCMD.HCRESET sets it to its reset value
       fields: [
         { bits: "1:0",
           name: "cm",

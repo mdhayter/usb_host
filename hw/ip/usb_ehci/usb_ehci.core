@@ -7,12 +7,14 @@ description: "USB 2.0 EHCI host controller"
 filesets:
   files_rtl:
     depend:
+      - lowrisc:ip:tlul
       - lowrisc:ip:usb_ehci_pkg
-      - lowrisc:prim:assert
-      - lowrisc:prim:flop_2sync
-      - lowrisc:prim:mubi
+      - lowrisc:prim:all
       - lowrisc:prim:rst_sync
+      - lowrisc:tlul:headers
     files:
+      - rtl/usb_ehci_reg_pkg.sv
+      - rtl/usb_ehci_reg_top.sv
       - rtl/usb_ehci_frame_timer.sv
       - rtl/usb_ehci_link.sv
       - rtl/usb_ehci_phy_mon.sv
