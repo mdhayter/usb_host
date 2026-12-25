@@ -1,0 +1,16 @@
+CAPI=2:
+# Copyright Mark Hayter.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+name: "lowrisc:dv:usb_ehci_axi_mem"
+description: "Memory on AXI4, slow and with errors, for the unit tests of usb_ehci"
+filesets:
+  files_dv:
+    files:
+      - usb_ehci_axi_mem.sv
+    file_type: systemVerilogSource
+
+targets:
+  default:
+    filesets:
+      - files_dv

@@ -11,7 +11,9 @@ module usb_ehci_dma_test
   import usb_ehci_pkg::*;
 #(
   parameter int unsigned Words = 16384,
-  parameter logic [31:0] Base  = 32'h1000_0000
+  parameter logic [31:0] Base  = 32'h1000_0000,
+  // Words that fail together, a power of two
+  parameter int unsigned BeatWords = 1
 ) (
   input  logic        clk_i,
 
@@ -34,7 +36,7 @@ module usb_ehci_dma_test
   logic [31:0] copy [Words];  // what the memory should have
   int unsigned errors;
 
-  // The word that fails, if fail_en
+  // The word that fails, if fail_en, with the others of its beat
   logic                 fail_en;
   logic [AddrWidth-1:0] fail_index;
 
@@ -47,6 +49,14 @@ module usb_ehci_dma_test
   logic [35:0] wwords [$];
   int unsigned word_pos;
   int unsigned failures;      // that err_i reported
+
+  function automatic logic same_beat(logic [AddrWidth-1:0] a, logic [AddrWidth-1:0] b);
+    return 32'(a) / BeatWords == 32'(b) / BeatWords;
+  endfunction
+
+  function automatic logic word_fails(logic [AddrWidth-1:0] index);
+    return fail_en && same_beat(index, fail_index);
+  endfunction
 
   task automatic check(logic ok, string what);
     if (!ok) begin
@@ -97,7 +107,12 @@ module usb_ehci_dma_test
       if (rsp_valid_i && rsp_i.last) accepted = accepted - 1;
       if (err_i) begin
         failures = failures + 1;
-        check(fail_en && err_addr_i == (Base | 32'({fail_index, 2'b00})), "the failed address");
+        // The address of the beat; for a write it may also be where the burst starts.
+        index = err_addr_i[2+:AddrWidth];
+        check((err_addr_i & ~32'(4 * Words - 4)) == Base && waiting.size() != 0 &&
+              (word_fails(index) || (waiting[0].we && index < fail_index &&
+                                     32'(index) + BeatWords > 32'(AddrWidth'(waiting[0].addr)))),
+              "the failed address");
       end
       if (rsp_valid_i && waiting.size() == 0) begin
         check(1'b0, "an answer to nothing");
@@ -105,11 +120,14 @@ module usb_ehci_dma_test
         burst = waiting[0];
         index = AddrWidth'(burst.addr) + AddrWidth'(word_pos);
         if (burst.we) begin
-          fails = fail_en && (fail_index - AddrWidth'(burst.addr)) <= AddrWidth'(burst.len);
+          fails = 1'b0;
+          for (int unsigned i = 0; i <= 32'(burst.len); i++) begin
+            if (word_fails(index + AddrWidth'(i))) fails = 1'b1;
+          end
           check(rsp_i.last && rsp_i.err == fails, "the answer to a write");
           void'(waiting.pop_front());
         end else begin
-          fails = fail_en && fail_index == index;
+          fails = word_fails(index);
           check(rsp_i.last == (word_pos == 32'(burst.len)), "the last word of a read");
           check(rsp_i.err == fails, "the error of a read");
           want  = expected.pop_front();
@@ -143,7 +161,7 @@ module usb_ehci_dma_test
         strb = ($urandom_range(3) == 0) ? 4'($urandom) : '1;
         wwords.push_back({strb, data});
         for (int unsigned b = 0; b < 4; b++) begin
-          if (strb[b] && !(fail_en && fail_index == index + AddrWidth'(i))) begin
+          if (strb[b] && !word_fails(index + AddrWidth'(i))) begin
             copy[index + AddrWidth'(i)][8*b+:8] = data[8*b+:8];
           end
         end
@@ -167,14 +185,15 @@ module usb_ehci_dma_test
     check(idle_i && waiting.size() == 0 && wwords.size() == 0, "idle in the end");
   endtask
 
-  // Bursts anywhere in the memory, each one inside a page
+  // Bursts anywhere in the memory, also across a page of 4 KiB
   task automatic run(int unsigned bursts, int unsigned percent_writes);
     int unsigned          words;
     logic [AddrWidth-1:0] index;
     for (int unsigned i = 0; i < bursts; i++) begin
       words = $urandom_range(16, 1);
       index = AddrWidth'($urandom);
-      if (32'(index[9:0]) + words > 1024) index[9:0] = 10'(1024 - words);
+      if ($urandom_range(3) == 0) index[9:0] = 10'(1024 - $urandom_range(words, 1));
+      if (32'(index) + words > Words) index = AddrWidth'(Words - words);
       send($urandom_range(99) < percent_writes, index, words);
       if ($urandom_range(3) == 0) repeat ($urandom_range(20)) @(negedge clk_i);
     end

@@ -169,9 +169,9 @@ The access that set USBSTS.HSE (Host System Error) and halted the controller.
 {"reg": [{"name": "addr", "bits": 32, "attr": ["ro"], "rotate": 0}], "config": {"lanes": 1, "fontsize": 10, "vspace": 80}}
 ```
 
-|  Bits  |  Type  |  Reset  | Name   | Description                 |
-|:------:|:------:|:-------:|:-------|:----------------------------|
-|  31:0  |   ro   |   0x0   | addr   | Byte address of the access. |
+|  Bits  |  Type  |  Reset  | Name   | Description                                                                                |
+|:------:|:------:|:-------:|:-------|:-------------------------------------------------------------------------------------------|
+|  31:0  |   ro   |   0x0   | addr   | Byte address of the access. In the AXI4 variant, of the beat read or of the burst written. |
 
 ## PHY_STATUS
 Each port's PHY, synchronised to clk_i.

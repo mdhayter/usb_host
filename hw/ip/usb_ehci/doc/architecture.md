@@ -4,7 +4,7 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is not complete: `rtl/` has the link layer for one port, from the transaction engine to the ULPI adapter, the registers and the DMA back-end, with nothing between them yet.
+The block is not complete: `rtl/` has the link layer for one port, from the transaction engine to the ULPI adapter, the registers and the two DMA back-ends, with nothing between them yet.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -134,7 +134,7 @@ The `USBSTS` bits themselves are set only then, so software that polls sees them
 When the controller halts, no microframe ends any more, and what waits is shown at once.
 
 Two modules hold what the generated registers don't do: `usb_ehci_regs` has the behaviour of the operational registers, and `usb_ehci_core` joins the registers to the rest of the controller.
-`usb_ehci` is the core with its DMA on TL-UL.
+`usb_ehci` is the core with its DMA on TL-UL, and `usb_ehci_axi` the one with it on AXI4.
 
 `PORTSC` has room for eight ports (`MaxPorts`), because the root-port transaction translator puts `USBMODE` where the ninth `PORTSC` would be, as the controllers that introduced it do.
 
@@ -275,8 +275,9 @@ If profiling shows the descriptor reads limit throughput, a small cache of the n
   - **AXI4 manager** (`usb_ehci_dma_axi`, for Mocha, whose memory is on AXI): plain AXI4 ports with width parameters, as SpinalHDL's AXI4 OHCI netlist has, so a chip level adapts them to its own AXI types.
     A burst is one AXI4 burst, so one outstanding 64-byte burst at 1 us latency already moves about 64 Mbyte/s.
     It is 64 bits wide by default, the width of Mocha's OHCI netlist, so the two can share a port without a width converter (see [Mocha](#mocha)).
-    It is tested in this repository with an AXI4 memory model.
-  The block's top level for the AXI4 case is a variant of `usb_ehci` with the AXI4 manager in place of the TL-UL host port; its register port is TL-UL in both.
+    It has one AXI4 burst in flight, since AXI4 keeps no order between a write and the read after it, and splits a burst that crosses a page of 4 KiB, which AXI4 forbids.
+    It is tested in this repository with an AXI4 memory model that checks these rules.
+  The block's top level for the AXI4 case is `usb_ehci_axi`, a variant of `usb_ehci` with the AXI4 manager in place of the TL-UL host port; its register port is TL-UL in both.
 - **Errors:** an error response (TL-UL `d_error`, AXI4 `SLVERR` or `DECERR`) sets `USBSTS.HSE`, records the address in `DMA_ERR_ADDR` and halts the controller, as EHCI section 4.15.2.4 asks.
   A TL-UL integrity error on a response also raises the fatal alert.
 - **Memory the controller may reach:** only what holds EHCI data structures and buffers.

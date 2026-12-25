@@ -17,7 +17,9 @@ filesets:
       - rtl/usb_ehci_reg_pkg.sv
       - rtl/usb_ehci_reg_top.sv
       - rtl/usb_ehci.sv
+      - rtl/usb_ehci_axi.sv
       - rtl/usb_ehci_core.sv
+      - rtl/usb_ehci_dma_axi.sv
       - rtl/usb_ehci_dma_tlul.sv
       - rtl/usb_ehci_frame_timer.sv
       - rtl/usb_ehci_link.sv

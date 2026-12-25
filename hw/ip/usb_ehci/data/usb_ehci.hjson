@@ -301,7 +301,7 @@
       fields: [
         { bits: "31:0",
           name: "addr",
-          desc: "Byte address of the access.",
+          desc: "Byte address of the access. In the AXI4 variant, of the beat read or of the burst written.",
           resval: "0"
         }
       ]
