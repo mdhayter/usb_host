@@ -1,0 +1,18 @@
+CAPI=2:
+# Copyright Mark Hayter.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+name: "lowrisc:dv:usb_ehci_utmi_device"
+description: "Model of a UTMI+ PHY and a USB device, for usb_ehci's unit tests"
+filesets:
+  files_dv:
+    depend:
+      - lowrisc:ip:usb_ehci_pkg
+    files:
+      - usb_ehci_utmi_device.sv
+    file_type: systemVerilogSource
+
+targets:
+  default:
+    filesets:
+      - files_dv

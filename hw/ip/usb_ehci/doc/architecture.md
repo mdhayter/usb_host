@@ -620,6 +620,7 @@ Whether Pavona keeps it is for upstream to decide when `usb_ehci` is offered: ke
 - **Block DV:** a UVM environment as Pavona's IP blocks have, following [the testplan](../data/usb_ehci_testplan.hjson): TL-UL agents on the device and DMA ports, a memory model holding the EHCI data structures, and USB device and hub models on each port's UTMI+ interface.
   The device and hub models are protocol-level, not electrical, and are reusable for an xHCI front end.
 - **Verilator unit tests:** as `usb_ohci` has, for quick checks of the register interface, DMA and the interrupt on each configuration.
+  Those of the link layer (step 3) use one model of a UTMI+ PHY with a high-, full- or low-speed device behind it, `dv/usb_ehci_utmi_device.sv`.
 - **FPGA:** Wren and Mocha on the Genesys 2, with high-speed flash drives, hubs, and full- and low-speed keyboards and drives, driven by TinyUSB tests (Wren) and Linux (Mocha).
 
 ## Build plan

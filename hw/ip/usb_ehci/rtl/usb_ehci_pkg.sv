@@ -40,8 +40,69 @@ package usb_ehci_pkg;
     return data[7:4] == ~data[3:0];
   endfunction
 
-  // LineState of an RX CMD (ULPI 1.1).
-  parameter logic [1:0] LineStateK = 2'b10;
+  // Speed of a device or port, as PORTSC.PSPD gives it.
+  typedef enum logic [1:0] {
+    SpeedFull = 2'd0,
+    SpeedLow  = 2'd1,
+    SpeedHigh = 2'd2
+  } usb_speed_e;
+
+  // LineState of UTMI+, which ULPI's RX CMDs carry too: {D-, D+}. J and K are those of full speed
+  // and of the chirp; a low-speed bus has them the other way round. At high speed SE0 means that
+  // the line is quiet, and J that it is not.
+  parameter logic [1:0] LineStateSe0 = 2'b00;
+  parameter logic [1:0] LineStateJ   = 2'b01;
+  parameter logic [1:0] LineStateK   = 2'b10;
+
+  // UTMI+ XcvrSelect
+  typedef enum logic [1:0] {
+    XcvrHigh      = 2'b00,
+    XcvrFull      = 2'b01,
+    XcvrLow       = 2'b10,
+    XcvrLowOnFull = 2'b11  // low-speed packets on a full-speed bus: the PHY sends the preamble
+  } xcvr_select_e;
+
+  // UTMI+ OpMode
+  typedef enum logic [1:0] {
+    OpModeNormal     = 2'b00,
+    OpModeNonDriving = 2'b01,
+    OpModeRaw        = 2'b10,  // no bit stuffing and no NRZI, for chirps and resume
+    OpModeNoSyncEop  = 2'b11
+  } op_mode_e;
+
+  // A port's UTMI+ level 3 interface (8 bits, 60 MHz) to its PHY. Active high unless the name ends
+  // in _n. Everything but phy_reset is in the PHY clock's domain.
+  typedef struct packed {
+    logic [7:0]   tx_data;         // a packet's first byte is its identifier
+    logic         tx_valid;
+    xcvr_select_e xcvr_select;
+    logic         term_select;     // 0: the high-speed terminations
+    op_mode_e     op_mode;
+    logic         dp_pulldown;
+    logic         dm_pulldown;
+    logic         suspend_n;       // SuspendM
+    logic         phy_reset;       // from the bus clock's domain: it may stop the PHY's clock
+    logic         drv_vbus;
+    logic         serial_en;       // the full- and low-speed serial mode, for a companion
+    logic         serial_tx_oe;
+    logic         serial_tx_d;
+    logic         serial_tx_se0;
+  } utmi_req_t;
+
+  // The same interface from the PHY.
+  typedef struct packed {
+    logic         tx_ready;
+    logic [7:0]   rx_data;
+    logic         rx_valid;
+    logic         rx_active;
+    logic         rx_error;
+    logic [1:0]   line_state;
+    logic         host_disconnect;
+    logic         vbus_valid;
+    logic         serial_rx_dp;
+    logic         serial_rx_dm;
+    logic         serial_rx_d;     // the differential receiver
+  } utmi_rsp_t;
 
   // RxEvent of an RX CMD, its bits 5:4, when the PHY reports a receive error (ULPI 1.1). Bit 4
   // alone is RxActive.
