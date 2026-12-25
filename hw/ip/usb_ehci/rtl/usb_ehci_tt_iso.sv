@@ -141,6 +141,7 @@ module usb_ehci_tt_iso
   /////////////////////
 
   logic [10:0] there, part;
+  logic [10:0] given_next;  // the same as entry.given + match_rsp_o.len, but sooner
   logic        ended, last;
   assign match_idx_o   = match_idx;
   assign match_place_o = entry.given[9:0];
@@ -155,6 +156,7 @@ module usb_ehci_tt_iso
     end
     last        = ended && (!entry.good || there <= SplitMax);
     part        = (there < SplitMax) ? there : SplitMax;
+    given_next  = entry.given;
     match_rsp_o = '0;
     if (!match || (!ended && part == '0)) begin
       match_rsp_o.pid = PidNyet;
@@ -165,6 +167,11 @@ module usb_ehci_tt_iso
     end else begin
       match_rsp_o.pid = last ? PidData0 : PidMData;
       match_rsp_o.len = part;
+      if (there >= SplitMax) begin
+        given_next = entry.given + SplitMax;
+      end else begin
+        given_next = ended ? entry.len : entry.len - 11'd2;
+      end
     end
   end
 
@@ -212,7 +219,7 @@ module usb_ehci_tt_iso
 
     if (take_i && match) begin
       entries_d[match_idx].since = '0;
-      entries_d[match_idx].given = entry.given + match_rsp_o.len;
+      entries_d[match_idx].given = given_next;
       if (last) begin
         entries_d[match_idx].state = IsoFree;
       end
@@ -253,5 +260,6 @@ module usb_ehci_tt_iso
   end
 
   `ASSERT(StartOk_A, start_i |-> start_ok_o)
+  `ASSERT(GivenNext_A, take_i && match |-> given_next == entry.given + match_rsp_o.len)
 
 endmodule

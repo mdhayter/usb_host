@@ -96,6 +96,8 @@ module usb_ehci_tt_periodic
   logic [IdxWidth:0]       run_q, run_d;
   logic [12:0]             cnt_q, cnt_d;      // cycles of this microframe
 
+  logic [15:0]             run_time_q, run_time_d;
+
   entry_t              run_entry;
   logic [IdxWidth-1:0] add_idx, run_idx;
   assign add_idx   = add_q[IdxWidth-1:0];
@@ -163,15 +165,19 @@ module usb_ehci_tt_periodic
   end
 
   // The deadline is a whole number of microframes after the beginning of this one. An isochronous
-  // transaction only has to begin in time.
+  // transaction only has to begin in time. The register holds what is right in its own cycle, the
+  // next one, for an entry that is there a cycle before it starts. Without the register the way
+  // from here to the transmitted byte is too long for 60 MHz.
   always_comb begin
-    run_time_o = '0;
+    run_time_d = '0;
     if (run_entry.iso) begin
-      run_time_o = '1;
-    end else if (run_entry.age < DropAge) begin
-      run_time_o = 16'(DropAge - run_entry.age) * 16'(UframeCycles) - 16'(cnt_q);
+      run_time_d = '1;
+    end else if (run_entry.age < DropAge - 3'd1 ||
+                 (run_entry.age == DropAge - 3'd1 && cnt_q != UframeCycles)) begin
+      run_time_d = 16'(DropAge - run_entry.age) * 16'(UframeCycles) - 16'(cnt_q) - 16'd1;
     end
   end
+  assign run_time_o = run_time_q;
 
   always_comb begin
     entries_d = entries_q;
@@ -241,18 +247,23 @@ module usb_ehci_tt_periodic
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      entries_q <= '0;
-      add_q     <= '0;
-      run_q     <= '0;
-      cnt_q     <= '0;
+      entries_q  <= '0;
+      add_q      <= '0;
+      run_q      <= '0;
+      cnt_q      <= '0;
+      run_time_q <= '0;
     end else begin
-      entries_q <= entries_d;
-      add_q     <= add_d;
-      run_q     <= run_d;
-      cnt_q     <= cnt_d;
+      entries_q  <= entries_d;
+      add_q      <= add_d;
+      run_q      <= run_d;
+      cnt_q      <= cnt_d;
+      run_time_q <= run_time_d;
     end
   end
 
   `ASSERT(AddFree_A, add_i |-> !full_o)
+  `ASSERT(RunTime_A, run_entry.state == EntRunning |-> run_time_q ==
+          (run_entry.iso ? 16'hffff : (run_entry.age >= DropAge) ? 16'h0 :
+           16'(DropAge - run_entry.age) * 16'(UframeCycles) - 16'(cnt_q)))
 
 endmodule

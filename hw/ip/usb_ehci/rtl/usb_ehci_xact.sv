@@ -211,9 +211,10 @@ module usb_ehci_xact
 
   // Payload in the data packet, as far as is known
   logic        cut_now;
+  logic        cut_time_q;  // in a register, for the way from the port's timer to the PHY
   logic [10:0] data_len;
   assign cut_now  = stream_q && !cut_q && (state_q == StData) && (idx_q != '0) &&
-                    ((idx_q > stream_len_i) ? stream_open_i : (time_left_i < CutTime));
+                    ((idx_q > stream_len_i) ? stream_open_i : cut_time_q);
   assign data_len = cut_q    ? cut_len_q :
                     cut_now  ? idx_q - 11'd1 :
                     stream_q ? stream_len_i : req_q.len;
@@ -455,6 +456,7 @@ module usb_ehci_xact
       sent_last_q <= 1'b0;
       stream_q    <= 1'b0;
       cut_q       <= 1'b0;
+      cut_time_q  <= 1'b0;
       cut_len_q   <= '0;
       wait_q      <= '0;
       rx_seen_q   <= 1'b0;
@@ -473,6 +475,7 @@ module usb_ehci_xact
       sent_last_q <= sent_last_d;
       stream_q    <= stream_d;
       cut_q       <= cut_d;
+      cut_time_q  <= (time_left_i < CutTime);
       cut_len_q   <= cut_len_d;
       wait_q      <= wait_d;
       rx_seen_q   <= rx_seen_d;

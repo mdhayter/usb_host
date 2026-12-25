@@ -812,7 +812,17 @@ Measured for comparison, on the Genesys 2 (Kintex-7 XC7K325T, 203,800 LUTs) with
 - `usb_ohci` (the companion, not needed with the root-port transaction translator): about 2,100 LUTs.
 - The Mocha system with the tag controller from its `timing-area` branch: 164,616 LUTs, leaving about 39,000.
 
-No estimate is given yet for `usb_ehci` itself; the first will come from synthesising the restyled link layer, and the schedule engine is expected to be the largest part.
+`usb_ehci` itself was placed and routed alone (Vivado 2026.2, `clk_i` at 50 MHz, the PHYs' clocks at 60 MHz), with the default parameters but `NumPorts`:
+
+| part | ports | LUTs | registers | block RAM | DSP | slack on `clk_usb_i` |
+|---|---|---|---|---|---|---|
+| Artix-7 XC7A200T, speed grade -1 (Nexys Video) | 1 | 5,885 | 2,823 | 3 | 1 | 0.22 ns |
+| Artix-7 XC7A200T, speed grade -1 (Nexys Video) | 2 | 6,877 | 3,752 | 3 | 1 | 0.17 ns |
+| Kintex-7 XC7K325T, speed grade -2 (Genesys 2) | 1 | 5,873 | 2,823 | 3 | 1 | 7.04 ns |
+| Kintex-7 XC7K325T, speed grade -2 (Genesys 2) | 2 | 6,865 | 3,752 | 3 | 1 | 5.86 ns |
+
+The block has nothing around it there, so a full chip will leave less time.
+The slowest paths are in the root-port transaction translator, on `clk_usb_i`.
 
 ## Open questions
 
