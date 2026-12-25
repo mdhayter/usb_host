@@ -395,6 +395,8 @@ It generates CRC5 and CRC16, checks received CRC16, applies the turnaround timeo
   What it means for the schedule is for the engine that asked.
 - **Fit before the SOF:** a transaction starts only if it must end before the port's next SOF, from its length, the bit-stuffing worst case (USB 2.0 section 5.11.3), the latest answer, and `time_left` of the frame timer.
   One that does not fit is returned at once as not attempted, and the schedule engine tries it again in a later microframe (asynchronous) or reports it as missed (periodic, per EHCI's rules for each element).
+- **Payload that is still coming:** an isochronous OUT at full speed can start with the first part of its payload, for the root-port translator.
+  If the next part is late, or the frame ends, the packet ends there with a wrong CRC, and the device drops it.
 - **Low-speed device behind a full-speed hub:** the request says so, and the link then uses the PHY's `XcvrSelect` 3 for the transaction, but not for the SOFs.
 
 The order within a microframe is the schedule engine's, which asks for one transaction at a time.

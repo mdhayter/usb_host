@@ -50,6 +50,9 @@ module usb_ehci_port_tb;
   utmi_rsp_t       rsp;
 
   usb_ehci_xact u_xact (
+    .stream_i     (1'b0),
+    .stream_open_i(1'b0),
+    .stream_len_i ('0),
     .clk_i        (clk),
     .rst_ni       (rst_n),
     .req_valid_i  (req_valid),

@@ -202,6 +202,8 @@ A result of the translator ends the sleep, and so do the next microframe and the
 - **Control and bulk:** the translator runs a transaction that ends in a timeout, a CRC error or babble again, up to three times in all, and then reports STALL, as USB 2.0 section 11.17.1 asks of a hub's TT.
   A NAK or STALL from the device is reported as it is, without a retry.
 - **Periodic:** no retry; an error in an interrupt or isochronous IN packet is reported as ERR, and the error counter in the queue head does the rest.
+- **An OUT packet that has to end early** ends with a wrong CRC.
+  USB 2.0 section 11.18.6.1 asks for a bit-stuffing error, but the PHY does the bit stuffing itself, and a device drops the packet for either.
 - **Clearing buffers:** a control or bulk buffer is freed when its result has been given to a complete-split.
   A driver can also abandon a transaction between its start- and complete-split (Linux when it unlinks a transfer), and will not send Clear-TT-Buffer to the root hub.
   A start-split therefore replaces a waiting transaction or a finished result for the same device address and endpoint (and direction, for bulk), and gets NAK while one is on the wire.
@@ -229,5 +231,4 @@ Until step 5 is, an isochronous split transaction to the root hub ends with a tr
 ## Open questions
 
 - The TUSB1210's behaviour with low-speed packets on a full-speed bus (`XcvrSelect` = 3), to be checked with the adapter.
-- How an OUT packet is aborted: USB 2.0 section 11.18.6.1 asks for a bit-stuffing error, which depends on what the PHY interface can send.
 - Whether the 8-frame limit on uncollected results suits Mocha's memory latency.

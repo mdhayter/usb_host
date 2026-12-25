@@ -14,6 +14,7 @@ module usb_ehci_xact_tb;
   import usb_ehci_pkg::*;
 
   localparam int unsigned NumXacts = 500;  // at each speed
+  localparam int unsigned NumStreams = 80;
 
   logic        clk;
   logic        rst_n = 1'b0;
@@ -53,7 +54,13 @@ module usb_ehci_xact_tb;
   utmi_req_t       ctrl, req;
   utmi_rsp_t       phy_rsp, rsp;
 
+  logic        stream = 1'b0;
+  logic        stream_open = 1'b0;
+  logic [10:0] stream_len = '0;
   usb_ehci_xact dut (
+    .stream_i     (stream),
+    .stream_open_i(stream_open),
+    .stream_len_i (stream_len),
     .clk_i        (clk),
     .rst_ni       (rst_n),
     .req_valid_i  (req_valid),
@@ -197,7 +204,8 @@ module usb_ehci_xact_tb;
   int unsigned writes = 0;
   int unsigned write_max = 0;
   always @(posedge clk) begin
-    buf_rdata <= tx_mem[buf_raddr];
+    // What is not there yet is wrong.
+    buf_rdata <= tx_mem[buf_raddr] ^ {8{stream && 11'(buf_raddr[9:0]) >= stream_len}};
   end
   initial forever begin
     @(posedge clk);
@@ -556,6 +564,91 @@ module usb_ehci_xact_tb;
     repeat (speed == SpeedHigh ? 10 : 200) @(negedge clk);
   endtask
 
+  // An isochronous OUT at full speed whose payload comes in parts, as the root port's translator
+  // has it: each part comes in the time that the one before takes, or too late, or the frame ends.
+  int unsigned streams = 0;
+  int unsigned dry = 0;
+  int unsigned ends = 0;
+  task automatic stream_xact();
+    xact_rsp_t   got;
+    logic [15:0] crc;
+    int unsigned len, part, waited, delay, lost;
+    logic        too_late, frame_ends, good, unused_got;
+    lost       = 0;
+    xreq       = '{kind: XactOut, addr: 7'($urandom), endp: 4'($urandom), slot: 3'($urandom),
+                   iso: 1'b1, default: '0};
+    len        = $urandom_range(700);
+    part       = (len < 188) ? len : $urandom_range(188, 20);
+    if (part > len) part = len;
+    too_late   = (part != len) && ($urandom_range(3) == 0);
+    frame_ends = (part != len) && !too_late && ($urandom_range(3) == 0);
+    xreq.len    = 11'(part);
+    stream_len  = 11'(part);
+    stream_open = (part != len);
+    stream      = 1'b1;
+    if (frame_ends) begin
+      // It fits as far as it is known.
+      while (32'(time_left) < 1000 + 48 * part + 100 ||
+             32'(time_left) > 1000 + 48 * part + 1000) @(negedge clk);
+      if (len < part + 100) len = part + 100;
+    end else begin
+      while (32'(time_left) < 3000 + 48 * len) @(negedge clk);
+    end
+    fork
+      begin
+        request(got);
+        stream = 1'b0;
+      end
+      begin
+        while (stream_open && !rsp_valid) begin
+          // What there is takes 40 cycles for each byte, or more, after the token.
+          delay = too_late ? 1500 + 48 * part : $urandom_range(40 * part, 1);
+          while (delay != 0 && !rsp_valid) begin
+            @(negedge clk);
+            delay--;
+          end
+          part        = $urandom_range(188, 20);
+          if (32'(stream_len) + part > len) part = len - 32'(stream_len);
+          stream_len += 11'(part);
+          stream_open = (32'(stream_len) != len);
+        end
+      end
+      begin
+        waited = 0;
+        while (!(host_pkt && host_len == 3 && u_device.host_data[0] == 8'he1) &&
+               waited < 5000) begin
+          @(negedge clk);
+          waited++;
+        end
+        do begin
+          @(negedge clk);
+          waited++;
+        end while (!host_pkt && waited < 60_000);
+      end
+    join
+    crc = '1;
+    for (int unsigned i = 1; i < host_len; i++) crc = crc16_byte(crc, u_device.host_data[i]);
+    good = (crc == Crc16Residual);
+    unused_got = ^{got.pid, got.len};
+    check(waited < 60_000 && host_len >= 3 && u_device.host_data[0] == 8'hc3, "a data packet");
+    for (int unsigned i = 0; i + 3 < host_len; i++) begin
+      if (u_device.host_data[i + 1] != tx_mem[{xreq.slot, 10'(i)}]) lost++;
+    end
+    check(lost == 0, "the payload as far as it was sent");
+    if (too_late || frame_ends) begin
+      check(!good && host_len < len + 3 && got.flags.aborted && $onehot(got.flags),
+            $sformatf("cut after %0d of %0d bytes, CRC %0d, flags %b", host_len - 3, len, good,
+                      got.flags));
+      dry  += 32'(too_late);
+      ends += 32'(frame_ends);
+    end else begin
+      check(good && host_len == len + 3 && got.flags == '0,
+            $sformatf("%0d of %0d bytes, CRC %0d, flags %b", host_len - 3, len, good, got.flags));
+      streams++;
+    end
+    repeat (200) @(negedge clk);
+  endtask
+
   task automatic start_port();
     attach = 1'b1;
     repeat (300) @(negedge clk);
@@ -589,6 +682,11 @@ module usb_ehci_xact_tb;
         one_xact();
       end
       stall = 1'b0;
+      if (speed == SpeedFull) begin
+        repeat (NumStreams) stream_xact();
+        $display("%0d streams, %0d that ran dry, %0d at the end of the frame", streams, dry, ends);
+        check(streams > 20 && dry > 5 && ends > 5, "enough streams");
+      end
       check(broken_rules == 0, "no broken rules");
       check(missed == '0, "no missed SOFs");
 

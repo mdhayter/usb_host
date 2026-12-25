@@ -22,6 +22,10 @@
 // bus turnaround, the response timeout, and the end before the port's next SOF. A transaction that
 // might not fit before the SOF is given back at once.
 //
+// The payload of an OUT can still be coming while it is sent, for the root port's translator. If
+// it doesn't come in time, or the frame ends, the packet ends there with a wrong CRC, which makes
+// the device drop it.
+//
 // A token is the identifier, {endp[0], addr} and {crc5, endp[3:1]}, and a data packet is the
 // identifier, the payload and its CRC16, low byte first.
 //
@@ -54,6 +58,10 @@ module usb_ehci_xact
   output logic         rsp_valid_o,
   input  logic         rsp_ready_i,
   output xact_rsp_t    rsp_o,
+  // An OUT whose payload comes in parts: taken with the request, whose len is for the first part
+  input  logic         stream_i,
+  input  logic         stream_open_i,  // there is more to come than stream_len_i
+  input  logic [10:0]  stream_len_i,   // bytes that are there
 
   // The port, and the cycles left until its next SOF, from the frame timer
   input  logic         enabled_i,
@@ -91,6 +99,9 @@ module usb_ehci_xact
   // An answer has stopped if no byte comes for this long, with the wait for its start before the
   // first. A byte at low speed takes 374 cycles with bit stuffing.
   localparam logic [10:0] MaxByteCycles = '1;
+  // An OUT with a stream of payload must end now: time for what the link and the PHY still hold,
+  // the CRC16 and the end of the packet, at full speed
+  localparam logic [15:0] CutTime = 16'd500;
 
   typedef enum logic [2:0] {
     StIdle,
@@ -111,6 +122,9 @@ module usb_ehci_xact
   logic [10:0] idx_q, idx_d;              // byte of the packet; 0 is the identifier
   logic [15:0] tx_crc_q, tx_crc_d;
   logic        sent_last_q, sent_last_d;  // the packet's last byte has been taken
+  logic        stream_q, stream_d;
+  logic        cut_q, cut_d;              // the payload ends early,
+  logic [10:0] cut_len_q, cut_len_d;      // after this many bytes
 
   // Receive
   logic [10:0] wait_q, wait_d;            // cycles without an answer, or without its next byte
@@ -195,15 +209,24 @@ module usb_ehci_xact
     endcase
   end
 
+  // Payload in the data packet, as far as is known
+  logic        cut_now;
+  logic [10:0] data_len;
+  assign cut_now  = stream_q && !cut_q && (state_q == StData) && (idx_q != '0) &&
+                    ((idx_q > stream_len_i) ? stream_open_i : (time_left_i < CutTime));
+  assign data_len = cut_q    ? cut_len_q :
+                    cut_now  ? idx_q - 11'd1 :
+                    stream_q ? stream_len_i : req_q.len;
+
   always_comb begin
     if (idx_q == '0) begin
       data_byte = req_q.data1 ? pid_byte(PidData1) : pid_byte(PidData0);
-    end else if (idx_q <= req_q.len) begin
+    end else if (idx_q <= data_len) begin
       data_byte = buf_rdata_i;
-    end else if (idx_q == req_q.len + 11'd1) begin
-      data_byte = ~tx_crc_q[7:0];
+    end else if (idx_q == data_len + 11'd1) begin
+      data_byte = (cut_q || cut_now) ? tx_crc_q[7:0] : ~tx_crc_q[7:0];
     end else begin
-      data_byte = ~tx_crc_q[15:8];
+      data_byte = cut_q ? tx_crc_q[15:8] : ~tx_crc_q[15:8];
     end
   end
 
@@ -219,7 +242,7 @@ module usb_ehci_xact
       end
       StData: begin
         tx_data_o = data_byte;
-        tx_last_o = (idx_q == req_q.len + 11'd2);
+        tx_last_o = (idx_q == data_len + 11'd2);
       end
       default: begin
         tx_data_o = pid_byte(PidAck);
@@ -271,11 +294,14 @@ module usb_ehci_xact
     buf_we_d    = 1'b0;
     buf_waddr_d = buf_waddr_q;
     buf_wdata_d = buf_wdata_q;
+    stream_d    = stream_q;
+    cut_d       = cut_q || cut_now;
+    cut_len_d   = data_len;
 
     if (tx_valid_o && tx_ack_i) begin
       idx_d       = idx_next;
       sent_last_d = tx_last_o;
-      if (state_q == StData && idx_q != '0 && idx_q <= req_q.len) begin
+      if (state_q == StData && idx_q != '0 && idx_q <= data_len) begin
         tx_crc_d = crc16_byte(tx_crc_q, buf_rdata_i);
       end
     end
@@ -293,6 +319,8 @@ module usb_ehci_xact
         rx_cnt_d    = '0;
         rx_pid_d    = '0;
         rx_crc_d    = '1;
+        stream_d    = stream_i;
+        cut_d       = 1'b0;
         if (req_valid_i) begin
           state_d = StFit;
         end
@@ -333,7 +361,8 @@ module usb_ehci_xact
       // Sending the data packet of a SETUP or OUT
       StData: begin
         if (tx_done_i) begin
-          state_d = expect_none ? StResult : StWaitRx;
+          state_d         = expect_none ? StResult : StWaitRx;
+          flags_d.aborted = cut_q;
         end
       end
 
@@ -424,6 +453,9 @@ module usb_ehci_xact
       idx_q       <= '0;
       tx_crc_q    <= '1;
       sent_last_q <= 1'b0;
+      stream_q    <= 1'b0;
+      cut_q       <= 1'b0;
+      cut_len_q   <= '0;
       wait_q      <= '0;
       rx_seen_q   <= 1'b0;
       rx_cnt_q    <= '0;
@@ -439,6 +471,9 @@ module usb_ehci_xact
       idx_q       <= idx_d;
       tx_crc_q    <= tx_crc_d;
       sent_last_q <= sent_last_d;
+      stream_q    <= stream_d;
+      cut_q       <= cut_d;
+      cut_len_q   <= cut_len_d;
       wait_q      <= wait_d;
       rx_seen_q   <= rx_seen_d;
       rx_cnt_q    <= rx_cnt_d;
