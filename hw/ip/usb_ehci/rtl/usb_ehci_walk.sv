@@ -11,6 +11,12 @@
 // The one for this microframe takes the place of a queue head's fields here. Its status is written
 // after its data.
 //
+// An siTD is a full-speed packet of an isochronous endpoint behind a hub (section 4.12.3). Its
+// splits have their microframes as those of an interrupt endpoint do, and its fields too take the
+// places of a queue head's. Complete-splits in microframes 0 and 1 can belong to the packet of the
+// siTD before, to which there is a back pointer. The engine then reads that one, runs its
+// complete-split, and reads the first one again if the one before has ended.
+//
 // When a microframe begins, the periodic schedule goes first, from the frame's entry in the frame
 // list. A queue head there runs in the microframes of its S-mask only. What was not reached before
 // the next microframe is left out. The rest of the time is for the asynchronous schedule.
@@ -134,6 +140,18 @@ module usb_ehci_walk
   localparam logic [3:0] ItdXact    = 4'd1;
   localparam logic [3:0] ItdPage    = 4'd9;
   localparam logic [3:0] ItdLast    = 4'd15;
+  // Of an siTD
+  localparam logic [3:0] SitdEp     = 4'd1;
+  localparam logic [3:0] SitdMasks  = 4'd2;
+  localparam logic [3:0] SitdState  = 4'd3;
+  localparam logic [3:0] SitdPage0  = 4'd4;
+  localparam logic [3:0] SitdPage1  = 4'd5;
+  localparam logic [3:0] SitdBack   = 4'd6;
+
+  // The most payload in a split of an isochronous endpoint (USB 2.0 section 11.18.1, and EHCI 1.0
+  // section 4.12.3.3.2)
+  localparam logic [10:0] IsoStartMax    = 11'd188;
+  localparam logic [10:0] IsoCompleteMax = 11'd192;
 
   `ASSERT_INIT(SleepCyclesMin_A, SleepCycles >= 1)
 
@@ -154,6 +172,8 @@ module usb_ehci_walk
     StFollow,    // which of them is the way?
     StLink,      // where the pointer leads
     StReadItd,
+    StReadSitd,
+    StCheckSitd,
     StReadQh,
     StCheckQh,   // is there something to do for it?
     StReadQtd,
@@ -170,13 +190,22 @@ module usb_ehci_walk
     StWriteQh,
     StWriteQtd,
     StWriteItd,
+    StWriteSitd,
     StNext,
     StError      // a DMA access failed, which stops the controller
   } state_e;
 
-  // Types of element, in the pointers of the periodic schedule. The other one is siTD.
+  // Which siTD is it?
+  typedef enum logic [1:0] {
+    BackNone,   // the one in the list
+    BackThere,  // the one before
+    BackDone    // the one in the list again, after the one before has ended
+  } back_e;
+
+  // Types of element, in the pointers of the periodic schedule
   localparam logic [1:0] TypeItd  = 2'd0;
   localparam logic [1:0] TypeQh   = 2'd1;
+  localparam logic [1:0] TypeSitd = 2'd2;
   localparam logic [1:0] TypeFstn = 2'd3;
   // The words of an FSTN
   localparam logic [3:0] FstnNormal = 4'd0;
@@ -193,6 +222,10 @@ module usb_ehci_walk
   logic [31:0]       saved_q, saved_d;        // and this is the way back
   logic [11:0][31:0] qh_q, qh_d;
   logic              itd_q, itd_d;          // an iTD's transaction, in the places of a queue head's
+  logic              sitd_q, sitd_d;        // or an siTD
+  back_e             back_q, back_d;
+  logic [31:5]       before_q, before_d;    // its address, if back_q is BackThere
+  logic [1:0]        tries_q, tries_d;      // a complete-split of an siTD was sent again
   logic              new_q, new_d;          // the overlay has a qTD that the one in memory hasn't
   logic              reloaded_q, reloaded_d;  // it has another NAK counter than the one in memory
   logic              retired_q, retired_d;
@@ -240,7 +273,7 @@ module usb_ehci_walk
   assign dtc        = qh_q[WordEp][14];
   assign eps        = qh_q[WordEp][13:12];
   assign split      = (eps != SpeedHigh);
-  assign complete   = split && token.split;
+  assign complete   = split && token.split && !(sitd_q && token.pid != QtdPidIn);
   assign qh_addr    = per_q ? link_q[31:5] : addr_i;
   assign s_mask     = qh_q[WordHub][7:0];
   assign c_mask     = qh_q[WordHub][15:8];
@@ -306,13 +339,24 @@ module usb_ehci_walk
   end
 
   qtd_token_t iso_token;
-  logic       iso_store, iso_usbint, iso_usberrint;
+  logic        iso_store, iso_again, iso_usbint, iso_usberrint;
+  logic [11:0] iso_offset;
+  logic [4:0]  iso_position;
   usb_ehci_iso u_iso (
     .token_i    (token),
     .high_bw_i  (qh_q[WordHub][31]),
+    .split_i    (sitd_q),
+    .offset_i   (qh_q[WordBuf][11:0]),
+    .position_i (qh_q[WordTag][4:0]),
+    .sent_i     (len),
+    .last_i     ((c_mask & ~c_prog_next) == '0),
+    .last_try_i (tries_q == 2'd2 || rsp_q.flags.not_attempted),
     .rsp_i      (rsp_q),
     .token_o    (iso_token),
+    .offset_o   (iso_offset),
+    .position_o (iso_position),
     .store_o    (iso_store),
+    .again_o    (iso_again),
     .usbint_o   (iso_usbint),
     .usberrint_o(iso_usberrint)
   );
@@ -320,7 +364,8 @@ module usb_ehci_walk
   assign store = (moved || part) && token.pid == QtdPidIn && rsp_q.len != '0;
 
   // There are five pages. More would be an error of software's; then the last one is used. Of an
-  // iTD's pages the two that its transaction can use are the first two here.
+  // iTD's pages the two that its transaction can use are the first two here. An siTD has only two,
+  // and the second is here once more as the third.
   function automatic logic [31:12] page_ptr(logic [11:0][31:0] qh, logic [3:0] index);
     return qh[WordBuf + ((index > 4'd4) ? 4'd4 : index)][31:12];
   endfunction
@@ -396,13 +441,13 @@ module usb_ehci_walk
     xreq_o.data1 = token.data1;
     xreq_o.slot  = slot_q;
     xreq_o.len   = len;
-    xreq_o.iso   = itd_q;
+    xreq_o.iso   = itd_q || sitd_q;
     unique case (token.pid)
       QtdPidOut:   xreq_o.kind = ping ? XactPing : XactOut;
       QtdPidSetup: xreq_o.kind = XactSetup;
       default: begin
         xreq_o.kind = XactIn;
-        xreq_o.len  = itd_q ? len : max_packet - 11'(s_bytes);
+        xreq_o.len  = (itd_q || sitd_q) ? len : max_packet - 11'(s_bytes);
       end
     endcase
     if (split) begin
@@ -413,7 +458,12 @@ module usb_ehci_walk
                        s:        (eps == SpeedLow),
                        e:        1'b0,
                        // C: a control endpoint
-                       ep_type:  per_q ? 2'd3 : qh_q[WordEp][27] ? 2'd0 : 2'd2};
+                       ep_type:  sitd_q ? 2'd1 : per_q ? 2'd3 : qh_q[WordEp][27] ? 2'd0 : 2'd2};
+      // Which part of the packet this is, from TP (USB 2.0 section 8.4.2.2)
+      if (sitd_q && token.pid != QtdPidIn) begin
+        xreq_o.split.s = !qh_q[WordTag][4];
+        xreq_o.split.e = (qh_q[WordTag][4] == qh_q[WordTag][3]);
+      end
     end
   end
 
@@ -438,6 +488,10 @@ module usb_ehci_walk
       StReadItd: begin
         desc_req_o.addr = {link_q[31:5], 3'd0};
         desc_req_o.len  = ItdLast;
+      end
+      StReadSitd: begin
+        desc_req_o.addr = {sitd_addr, 3'd0};
+        desc_req_o.len  = SitdBack;
       end
       StReadQh: begin
         desc_req_o.addr = {qh_addr, 3'd0};
@@ -464,6 +518,17 @@ module usb_ehci_walk
         desc_req_o.addr = {link_q[31:5], 3'd0} + 30'(itd_xact);
         desc_wword_o    = {token.active, token.buf_err, token.babble, token.xact_err,
                            token.total[11:0], token.ioc, token.c_page, qh_q[WordBuf][11:0]};
+      end
+      StWriteSitd: begin
+        desc_req_o.we   = 1'b1;
+        desc_req_o.addr = {sitd_addr, 3'd0} + 30'(SitdState);
+        desc_req_o.len  = SitdPage1 - SitdState;
+        unique case (desc_wword_idx_i)
+          4'd0:    desc_wword_o = {token.ioc, token.c_page[0], 4'd0, token.total[9:0], c_prog,
+                                   qh_q[WordToken][7:0]};
+          4'd1:    desc_wword_o = qh_q[WordBuf];
+          default: desc_wword_o = {qh_q[WordTag][31:12], 7'd0, qh_q[WordTag][4:0]};
+        endcase
       end
       default: desc_valid_o = 1'b0;
     endcase
@@ -502,6 +567,21 @@ module usb_ehci_walk
   logic [3:0] itd_xact, itd_page;
   assign itd_xact = ItdXact + 4'(uframe);
   assign itd_page = (token.c_page == 3'd7) ? ItdLast : ItdPage + 4'(token.c_page);
+
+  // An siTD has a complete-split for each microframe in its C-mask, in their order.
+  logic [31:5] sitd_addr;
+  logic        sitd_is_in, sitd_start, sitd_in_order, sitd_other;
+  assign sitd_addr     = (back_q == BackThere) ? before_q : link_q[31:5];
+  assign sitd_is_in    = (token.pid == QtdPidIn);
+  assign sitd_start    = s_mask[uframe];
+  assign sitd_in_order = (c_mask & uframe_before & ~c_prog) == '0;
+  // Of the siTD before: one of the last microframe of its frame, or of the one after that, is
+  // missing. That ends it even if it has none in this microframe, as nothing would later.
+  logic sitd_missed;
+  assign sitd_missed   = (c_mask & ~c_prog & {1'b1, 6'd0, (uframe != 3'd0)}) != '0;
+  // This microframe belongs to the packet of the one before (section 4.12.3.3.2.1).
+  assign sitd_other    = sitd_is_in && token.split && !qh_q[WordAlt][0] &&
+                         (uframe == 3'd0 || (uframe == 3'd1 && !s_mask[0]));
 
   // What to do with a periodic queue head in this microframe. It moves on to the next qTD only if
   // it is to have a transaction (EHCI 1.0 sections 4.12.2.4 and 4.12.2.5).
@@ -547,6 +627,10 @@ module usb_ehci_walk
     saved_d         = saved_q;
     qh_d            = qh_q;
     itd_d           = itd_q;
+    sitd_d          = sitd_q;
+    back_d          = back_q;
+    before_d        = before_q;
+    tries_d         = tries_q;
     new_d           = new_q;
     reloaded_d      = reloaded_q;
     retired_d       = retired_q;
@@ -665,16 +749,22 @@ module usb_ehci_walk
           state_d    = state_next;
         end else begin
           // In the list of the frame before nothing but queue heads counts.
-          state_d = (link_q[2:1] == TypeQh)                 ? StReadQh :
-                    (link_q[2:1] == TypeItd && !recovery_q) ? StReadItd : StReadLink;
+          unique case (link_q[2:1])
+            TypeQh:   state_d = StReadQh;
+            TypeItd:  state_d = recovery_q ? StReadLink : StReadItd;
+            TypeSitd: state_d = recovery_q ? StReadLink : StReadSitd;
+            default:  state_d = StReadLink;
+          endcase
+          back_d      = BackNone;
+          again_d     = 1'b0;
+          usbint_d    = 1'b0;
+          usberrint_d = 1'b0;
         end
       end
 
       StReadItd: begin
-        itd_d       = 1'b1;
-        again_d     = 1'b0;
-        usbint_d    = 1'b0;
-        usberrint_d = 1'b0;
+        itd_d  = 1'b1;
+        sitd_d = 1'b0;
         if (desc_rword_we_i) begin
           if (desc_rword_idx_i == '0) begin
             qh_d[WordLink] = desc_rword_i;
@@ -708,8 +798,75 @@ module usb_ehci_walk
         end
       end
 
+      StReadSitd: begin
+        itd_d   = 1'b0;
+        sitd_d  = 1'b1;
+        tries_d = '0;
+        if (desc_rword_we_i) begin
+          unique case (desc_rword_idx_i)
+            4'd0: begin
+              // The way on is always from the one in the list.
+              if (back_q != BackThere) begin
+                qh_d[WordLink] = desc_rword_i;
+              end
+            end
+            SitdEp: begin
+              qh_d[WordEp]         = {5'd0, desc_rword_i[31] ? IsoCompleteMax : IsoStartMax, 2'd0,
+                                      SpeedFull, desc_rword_i[11:8], 1'b0, desc_rword_i[6:0]};
+              qh_d[WordHub][31:16] = {2'd1, desc_rword_i[30:24], desc_rword_i[22:16]};
+              qh_d[WordToken][9:8] = desc_rword_i[31] ? QtdPidIn : QtdPidOut;
+            end
+            SitdMasks: qh_d[WordHub][15:0] = desc_rword_i[15:0];
+            SitdState: begin
+              qh_d[WordToken]     = {6'd0, desc_rword_i[25:16], desc_rword_i[31], 2'd0,
+                                     desc_rword_i[30], 2'd0, qh_q[WordToken][9:8],
+                                     desc_rword_i[7:0]};
+              qh_d[WordProg][7:0] = desc_rword_i[15:8];
+            end
+            SitdPage0: qh_d[WordBuf] = desc_rword_i;
+            SitdPage1: begin
+              qh_d[WordProg][31:12] = desc_rword_i[31:12];
+              qh_d[WordTag]         = {desc_rword_i[31:12], 7'd0, desc_rword_i[4:0]};
+            end
+            default: qh_d[WordAlt] = desc_rword_i;
+          endcase
+        end
+        if (desc_done_i) begin
+          state_d = desc_err_i ? StError : StCheckSitd;
+        end
+      end
+
+      StCheckSitd: begin
+        state_d = StNext;
+        if (!token.active) begin
+          if (back_q == BackThere) begin
+            back_d  = BackDone;
+            state_d = StReadSitd;
+          end
+        end else if (back_q == BackDone) begin
+          // Its own packet begins here.
+          qh_d[WordToken][1] = 1'b0;  // SplitXState
+          state_d            = StWriteSitd;
+        end else if (back_q == BackNone && sitd_other) begin
+          back_d   = BackThere;
+          before_d = qh_q[WordAlt][31:5];
+          state_d  = StReadSitd;
+        end else if ((back_q == BackThere && (!complete || sitd_missed)) ||
+                     (complete && c_mask[uframe] && !sitd_in_order)) begin
+          // Complete-splits were left out, or the start-split.
+          qh_d[WordToken][7] = 1'b0;
+          qh_d[WordToken][2] = 1'b1;
+          usbint_d           = token.ioc;
+          usberrint_d        = 1'b1;
+          state_d            = StWriteSitd;
+        end else if (complete ? c_mask[uframe] : sitd_start) begin
+          state_d = StStart;
+        end
+      end
+
       StReadQh: begin
         itd_d       = 1'b0;
+        sitd_d      = 1'b0;
         new_d       = 1'b0;
         retired_d   = 1'b0;
         again_d     = 1'b0;
@@ -875,7 +1032,9 @@ module usb_ehci_walk
         rsp_d        = xrsp_i;
         if (xrsp_valid_i) begin
           // Without the time to send a complete-split again, what it was for is lost.
-          state_d = !xrsp_i.flags.not_attempted ? (itd_q ? StIsoResult : StResult) :
+          // Without the time to send that of an siTD again, the last error counts.
+          state_d = (sitd_q && tries_q != '0)   ? StIsoResult :
+                    !xrsp_i.flags.not_attempted ? ((itd_q || sitd_q) ? StIsoResult : StResult) :
                     !per_q ? StRetry : again_q ? StLost : StNext;
         end
       end
@@ -930,11 +1089,21 @@ module usb_ehci_walk
       end
 
       StIsoResult: begin
-        if (!(iso_store && moving_q)) begin
-          usbint_d        = iso_usbint;
-          usberrint_d     = iso_usberrint;
+        if (iso_again) begin
+          tries_d = tries_q + 2'd1;
+          state_d = StSend;
+        end else if (!(iso_store && moving_q)) begin
+          usbint_d        = usbint_q || iso_usbint;
+          usberrint_d     = usberrint_q || iso_usberrint;
           qh_d[WordToken] = iso_token;
-          state_d         = StStore;
+          if (sitd_q) begin
+            qh_d[WordBuf][11:0] = iso_offset;
+            qh_d[WordTag][4:0]  = iso_position;
+            if (complete) begin
+              qh_d[WordProg][7:0] = c_prog_next;
+            end
+          end
+          state_d = StStore;
           if (iso_store) begin
             moving_d    = 1'b1;
             move_d      = in_move;
@@ -961,9 +1130,11 @@ module usb_ehci_walk
       StStore: begin
         if (!moving_q) begin
           // Software may use the qTD again, for something else.
-          ahead_drop = ahead_valid_q && !itd_q &&
+          ahead_drop = ahead_valid_q && !itd_q && !sitd_q &&
                        ahead_place_q.qtd == qh_q[WordCurrent][31:5];
-          state_d    = failed_q ? StError : itd_q ? StWriteItd : StWriteQh;
+          state_d    = failed_q ? StError :
+                       itd_q    ? StWriteItd :
+                       sitd_q   ? StWriteSitd : StWriteQh;
         end
       end
 
@@ -978,6 +1149,26 @@ module usb_ehci_walk
       StWriteQtd, StWriteItd: begin
         if (desc_done_i) begin
           state_d = desc_err_i ? StError : StNext;
+        end
+      end
+
+      // If the siTD before has ended, the one in the list goes on, and its packet can begin in this
+      // microframe too.
+      StWriteSitd: begin
+        if (desc_done_i) begin
+          state_d = StNext;
+          if (desc_err_i) begin
+            state_d = StError;
+          end else if (back_q == BackThere && !token.active) begin
+            back_d            = BackDone;
+            release_d[slot_q] = release_d[slot_q] || slot_used_q;
+            slot_used_d       = 1'b0;
+            state_d           = StReadSitd;
+          end else if (back_q == BackDone && uframe == 3'd0 && sitd_start && token.active) begin
+            // It must not come here again after its start-split.
+            back_d  = BackNone;
+            state_d = StStart;
+          end
         end
       end
 
@@ -1034,6 +1225,10 @@ module usb_ehci_walk
       saved_q       <= '0;
       qh_q          <= '0;
       itd_q         <= 1'b0;
+      sitd_q        <= 1'b0;
+      back_q        <= BackNone;
+      before_q      <= '0;
+      tries_q       <= '0;
       new_q         <= 1'b0;
       reloaded_q    <= 1'b0;
       retired_q     <= 1'b0;
@@ -1069,6 +1264,10 @@ module usb_ehci_walk
       saved_q       <= saved_d;
       qh_q          <= qh_d;
       itd_q         <= itd_d;
+      sitd_q        <= sitd_d;
+      back_q        <= back_d;
+      before_q      <= before_d;
+      tries_q       <= tries_d;
       new_q         <= new_d;
       reloaded_q    <= reloaded_d;
       retired_q     <= retired_d;

@@ -12,7 +12,7 @@ Relative links in the documentation that point into Pavona's own `doc/` and `uti
 ## Status
 
 Under construction, and tested only in simulation so far.
-`usb_ehci` runs control and bulk transfers on its one root port through a ULPI PHY, with devices of every speed on the port and behind hubs, and interrupt transfers with the same devices, and isochronous ones at high speed; `hw/ip/usb_ehci/doc/architecture.md` lists what is still to come.
+`usb_ehci` runs control and bulk transfers on its one root port through a ULPI PHY, with devices of every speed on the port and behind hubs, and interrupt transfers with the same devices, and isochronous ones at high speed and behind hubs; `hw/ip/usb_ehci/doc/architecture.md` lists what is still to come.
 The starting point for the link and transaction layers was imported (`hw/vendor/elixir_hls_usb_host`), unchanged except for SPDX headers.
 
 ## Layout

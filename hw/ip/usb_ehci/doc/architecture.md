@@ -5,7 +5,7 @@ The [theory of operation](theory_of_operation.md) describes the block's behaviou
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
 The block is not complete: `rtl/` runs control and bulk transfers on one port, with devices of every speed on the port and behind hubs, and interrupt transfers with the same devices.
-High-speed isochronous transfers run too; those at full speed, suspend and the companion are still to come.
+Isochronous transfers run at high speed and behind hubs; those of a full-speed device on the port, suspend and the companion are still to come.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -246,8 +246,8 @@ A periodic transaction runs in its own microframe or not at all.
 Its request has the microframe's number, and the USB side refuses it in another one, because it knows the time exactly and the engine only after a few cycles.
 A walk that the next microframe overtakes ends there, so a list that never ends can't stop the controller, and the asynchronous schedule can still be turned off beside it.
 For interrupt transfers the walk of a microframe can be in that microframe itself, as they may come anywhere in it.
-The engine reads an iTD in its own microframe.
-How far ahead a later version may fetch iTDs and siTDs is the parameter `IsoLead` (1 to 7 microframes, default 1), which `HCCPARAMS.IST` reports: software must not change an isochronous descriptor for a microframe less than `IsoLead` microframes ahead.
+The engine reads an iTD or siTD in its own microframe.
+How far ahead a later version may fetch them is the parameter `IsoLead` (1 to 7 microframes, default 1), which `HCCPARAMS.IST` reports: software must not change an isochronous descriptor for a microframe less than `IsoLead` microframes ahead.
 A system whose memory is slow to answer the descriptor reads sets it higher; it is a parameter, not a fixed value, because the right lead depends on the system's memory, not on this block.
 
 ### Elements
@@ -262,6 +262,15 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
   A transaction that didn't get its time keeps its Active bit, by which the driver sees it.
   A failed one is not tried again; it has `XactErr` or Babble set, sets `USBERRINT`, and for an IN has a length of 0.
 - **siTDs (section 4.12.3):** full-speed isochronous through a hub's transaction translator, with start- and complete-splits by microframe mask.
+  - An OUT is sent in start-splits of up to 188 bytes, marked from `TP` and `T-count`.
+    An IN's parts go to memory as they come, and the last one ends the siTD.
+  - A complete-split without a valid answer is sent again at once, up to two times and only in its microframe.
+    `XactErr` is written only if all of them failed, as Linux takes the data for lost with it.
+  - A complete-split that was left out is seen at the next one, and ends the siTD with the Missed Micro-frame bit.
+  - **Back pointer:** in microframes 0 and 1 the engine runs the complete-split of the siTD before.
+    If that one lacks a complete-split of microframe 7 or 0, it ends with the Missed Micro-frame bit even when it has none in this microframe.
+    By the letter of EHCI section 4.12.3.3.2.1 it would stay active then, and the siTD in the list would never send its start-split.
+    If that one has ended, the engine reads the siTD in the list again rather than keep it, as nothing has changed it, and gives it back its first state.
 - **FSTNs (section 4.12.2.2):** used only to save the place in a frame's periodic list for split interrupt transactions that span a frame boundary.
   Linux's EHCI driver does not create them.
 - **The async advance doorbell (section 4.8.2):** `USBCMD.IAAD` asks the engine to tell software when it no longer holds a pointer to any QH it read before the doorbell.

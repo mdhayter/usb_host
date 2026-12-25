@@ -101,7 +101,7 @@
       desc: '''
             - Full- and low-speed devices behind a high-speed hub model with a transaction translator.
             - Control and bulk through start- and complete-splits on the asynchronous schedule.
-            - Interrupt through queue heads with S-mask and C-mask, and isochronous through siTDs, on the periodic schedule.
+            - Interrupt through queue heads with S-mask and C-mask, and isochronous through siTDs, some with a back pointer, on the periodic schedule.
             - Hub NYET, NAK, STALL and ERR on the complete-split, and the split transaction state in the overlay.
             '''
       stage: V2

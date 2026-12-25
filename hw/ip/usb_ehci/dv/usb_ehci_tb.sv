@@ -319,6 +319,73 @@ module usb_ehci_tb;
   int unsigned split_nyets = 0;
   int unsigned split_parts = 0;
 
+  // The isochronous endpoints have packets of any length, which begin with their number.
+  int unsigned iso_ins = 0;
+  int unsigned iso_outs = 0;
+  int unsigned iso_len = 1024;        // of an IN packet
+  logic [7:0]  iso_received [$][$];
+
+  function automatic logic [7:0] iso_byte(int unsigned packet, int unsigned i);
+    return (i == 0) ? 8'(packet) : 8'(packet * 7 + i * 13 + i / 256);
+  endfunction
+
+  // The full-speed device's isochronous endpoints, whose packets have iso_len bytes. An OUT comes
+  // in start-splits, one in each microframe. The packet of an IN is on the port from the microframe
+  // after its start-split on, and each complete-split gets what came until then.
+  logic [7:0]  hub_iso [$];
+  logic        hub_iso_more = 1'b0;
+  int unsigned hub_iso_uframe = 0;   // of the start-split
+  int unsigned hub_iso_first = 0;    // the packet begins
+  int unsigned hub_iso_sent = 0;
+  int unsigned uframes = 0;
+  initial begin
+    forever begin
+      @(negedge clk_usb);
+      if (host_pkt && u_device.host_data[0] == pid_byte(PidSof)) uframes++;
+    end
+  end
+
+  task automatic hub_isochronous(logic complete, logic is_in, logic s, logic e,
+                                 logic [7:0] data_pid, logic [7:0] data [$]);
+    logic [7:0]  bytes [$];
+    int unsigned there;
+    if (!is_in) begin
+      check(!complete && data_pid == pid_byte(PidData0) && data.size() <= 188 && s != hub_iso_more,
+            "the order of an isochronous OUT's parts");
+      check(!hub_iso_more || uframes == hub_iso_uframe + 1, "a part in each microframe");
+      check(e || data.size() == 188, "188 bytes but for the last part");
+      if (s) hub_iso = {};
+      foreach (data[i]) hub_iso.push_back(data[i]);
+      hub_iso_uframe = uframes;
+      hub_iso_more   = !e;
+      if (e) begin
+        iso_received.push_back(hub_iso);
+        iso_outs++;
+      end
+    end else if (!complete) begin
+      check(!s && !e, "the start-split of an isochronous IN");
+      hub_iso_first = uframes + 1;
+      hub_iso_sent  = 0;
+    end else begin
+      // 187.5 bytes in a microframe; the last two that came are kept until the end is there.
+      check(uframes > hub_iso_first, "a complete-split two microframes later or more");
+      there = (uframes - hub_iso_first) * 187;
+      there = (there >= iso_len + 8) ? iso_len : there - 10;
+      if (there > iso_len) there = iso_len;
+      bytes = {};
+      while (hub_iso_sent < there) begin
+        bytes.push_back(iso_byte(iso_ins, hub_iso_sent));
+        hub_iso_sent++;
+      end
+      if ((uframes - hub_iso_first) * 187 >= iso_len + 8) begin
+        send_data(pid_byte(PidData0), bytes);
+        iso_ins++;
+      end else begin
+        send_data(pid_byte(PidMData), bytes);
+      end
+    end
+  endtask
+
   // A transaction of the full-speed device. The hub takes its data at once, so nothing is lost
   // between them.
   int unsigned fs_left = 0;
@@ -412,7 +479,7 @@ module usb_ehci_tb;
     logic [7:0]  hub_byte, port_byte, type_byte, pid, data_pid;
     logic [10:0] token;
     logic [7:0]  data [$];
-    logic        complete, is_in, control, periodic;
+    logic        complete, is_in, control, periodic, iso;
     int unsigned bytes;
     tt_t         tt_async;
     logic [15:0] crc;
@@ -420,7 +487,7 @@ module usb_ehci_tb;
     port_byte = u_device.host_data[2];
     type_byte = u_device.host_data[3];
     complete  = hub_byte[7];
-    check(host_len == 4 && hub_byte[6:0] == HubAddr && port_byte == {1'b0, HubPort} &&
+    check(host_len == 4 && hub_byte[6:0] == HubAddr && port_byte[6:0] == HubPort &&
           type_byte[7:3] == crc5_split({type_byte[2:0], port_byte, hub_byte}), "a SPLIT");
     @(negedge clk_usb);
     while (!host_pkt) @(negedge clk_usb);
@@ -429,10 +496,12 @@ module usb_ehci_tb;
     is_in    = (pid == pid_byte(PidIn));
     control  = (token[10:7] == '0);
     periodic = (type_byte[2:0] == 3'b110);
+    iso      = (type_byte[2:1] == 2'b01);
     check(host_len == 3 && u_device.host_data[2][7:3] == crc5_token(token) &&
           token[6:0] == dev_addr, "the token after a SPLIT");
-    check(periodic || type_byte[2:0] == (control ? 3'b000 : 3'b100),
+    check(periodic || iso || type_byte[2:0] == (control ? 3'b000 : 3'b100),
           "the endpoint type in a SPLIT");
+    check(iso == (token[10:7] == EndpIsoIn || token[10:7] == EndpIsoOut), "an isochronous split");
     data     = {};
     data_pid = '0;
     if (!complete && !is_in) begin
@@ -444,7 +513,9 @@ module usb_ehci_tb;
       check(crc == Crc16Residual, "the data of a start-split");
       for (int unsigned i = 1; i + 2 < host_len; i++) data.push_back(u_device.host_data[i]);
     end
-    if (periodic && !complete) begin
+    if (iso) begin
+      hub_isochronous(complete, is_in, port_byte[7], type_byte[0], data_pid, data);
+    end else if (periodic && !complete) begin
       // Without an answer
       tt_async = tt;
       full_speed_device(pid, token[10:7], data_pid, data);
@@ -506,16 +577,6 @@ module usb_ehci_tb;
       end
     end
   endtask
-
-  // The isochronous endpoints have packets of any length, which begin with their number.
-  int unsigned iso_ins = 0;
-  int unsigned iso_outs = 0;
-  int unsigned iso_len = 1024;        // of an IN packet
-  logic [7:0]  iso_received [$][$];
-
-  function automatic logic [7:0] iso_byte(int unsigned packet, int unsigned i);
-    return (i == 0) ? 8'(packet) : 8'(packet * 7 + i * 13 + i / 256);
-  endfunction
 
   // After the token
   task automatic isochronous(logic is_in);
@@ -1163,6 +1224,87 @@ module usb_ehci_tb;
     repeat (10) @(negedge clk);
   endtask
 
+  // One siTD for a packet of len bytes
+  task automatic write_sitd(logic [31:0] sitd, logic [31:0] next, logic is_in, logic [31:0] data,
+                            int unsigned len, logic [15:0] masks, logic [13:0] hub);
+    int unsigned parts;
+    parts = (len == 0) ? 1 : (len + 187) / 188;
+    u_mem.mem[index(sitd)]     = next;
+    u_mem.mem[index(sitd) + 1] = {is_in, hub[13:7], 1'b0, hub[6:0], 4'd0,
+                                  is_in ? EndpIsoIn : EndpIsoOut, 1'b0, dev_addr};
+    u_mem.mem[index(sitd) + 2] = {16'd0, masks};
+    u_mem.mem[index(sitd) + 3] = {1'b1, 1'b0, 4'd0, 10'(len), 8'd0, 8'h80};
+    u_mem.mem[index(sitd) + 4] = data;
+    u_mem.mem[index(sitd) + 5] = {data[31:12] + 20'd1, 8'd0, parts != 1, 3'(parts)};
+    u_mem.mem[index(sitd) + 6] = Terminate;
+  endtask
+
+  localparam int unsigned SitdLens [6] = '{0, 1, 188, 189, 500, 900};
+
+  // An OUT and an IN of full-speed isochronous endpoints with len bytes in each of four frames,
+  // beside control transfers. The OUT goes first, and both are within the frame.
+  task automatic test_sitds(int unsigned len, logic [13:0] hub);
+    logic [31:0] frindex, state, a;
+    logic [7:0]  start_mask, complete_mask;
+    logic        unused_frindex;
+    int unsigned frame, first;
+    iso_len      = len;
+    iso_received = {};
+    iso_ins      = 0;
+    for (int unsigned i = 0; i < 1024; i++) u_mem.mem[index(FrameList) + i] = Terminate;
+    for (int unsigned i = 0; i < 'h1_0000 / 4; i++) begin
+      u_mem.mem[index(OutData) + i] = $urandom;
+      u_mem.mem[index(InData) + i]  = $urandom;
+    end
+    write_reg(USB_EHCI_PERIODICLISTBASE_OFFSET, FrameList);
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync | CmdPeriodic);
+    wait_schedules(2'b11);
+    read_reg(USB_EHCI_FRINDEX_OFFSET, frindex);
+    unused_frindex = ^frindex;
+    frame          = 32'(frindex[12:3]) + 2;
+    start_mask     = 8'((1 << ((len + 187) / 188 + 32'(len == 0))) - 1);
+    // Up to the microframe after that in which the packet ends
+    first         = (len + 8 + 186) / 187;
+    complete_mask = 8'(((1 << first) - 1) << 2);
+    for (int unsigned i = 0; i < 4; i++) begin
+      write_sitd(Itds + 32'(64 * i), (Itds + 32'(64 * (i + 4))) | 32'h4, 1'b0,
+                 OutData + 32'(i * 32'h1000) + 32'hf12, len, {8'd0, start_mask}, hub);
+      write_sitd(Itds + 32'(64 * (i + 4)), Terminate, 1'b1, InData + 32'(i * 32'h1000) + 32'hf81,
+                 len, {complete_mask, 8'h01}, hub);
+    end
+    for (int unsigned i = 0; i < 4; i++) begin
+      u_mem.mem[index(FrameList) + (frame + i) % 1024] = (Itds + 32'(64 * i)) | 32'h4;
+    end
+    control(64'h0012_0000_0100_0680, 18, 0);
+    repeat (UframeCycles * 50) @(negedge clk);
+    check(iso_received.size() == 4 && iso_ins == 4,
+          $sformatf("%0d OUTs and %0d INs of 4 with %0d bytes", iso_received.size(), iso_ins, len));
+    for (int unsigned i = 0; i < 4 && i < 32'(iso_received.size()); i++) begin
+      for (int unsigned way = 0; way < 2; way++) begin
+        state = u_mem.mem[index(Itds + 32'(64 * (i + 4 * way))) + 3];
+        check(state[7:0] == (way == 0 ? 8'h00 : 8'h02) && state[25:16] == '0,
+              $sformatf("frame %0d, way %0d: the siTD has 0x%x", i, way, state));
+      end
+      for (int unsigned b = 0; b < len; b++) begin
+        a = OutData + 32'(i * 32'h1000) + 32'hf12 + b;
+        if (iso_received[i][b] != u_mem.mem[16'(index(a))][8*a[1:0]+:8]) begin
+          check(1'b0, $sformatf("byte %0d of the OUT in frame %0d", b, i));
+          break;
+        end
+        a = InData + 32'(i * 32'h1000) + 32'hf81 + b;
+        if (iso_byte(i, b) != u_mem.mem[16'(index(a))][8*a[1:0]+:8]) begin
+          check(1'b0, $sformatf("byte %0d of the IN in frame %0d", b, i));
+          break;
+        end
+      end
+    end
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync);
+    wait_schedules(2'b10);
+    repeat (UframeCycles + 100) @(negedge clk);
+    write_reg(USB_EHCI_USBSTS_OFFSET, StsInt);
+    repeat (10) @(negedge clk);
+  endtask
+
   task automatic test_hub();
     int unsigned out_time, in_time;
     dev_is_hub = 1'b1;
@@ -1173,6 +1315,7 @@ module usb_ehci_tb;
     check(start_splits > 2 * BulkBytes / 64 && split_nyets > 100, "enough splits");
     test_split_interrupt(SpeedFull, {HubPort, HubAddr});
     check(split_parts > 0, "an interrupt packet in parts");
+    foreach (SitdLens[i]) test_sitds(SitdLens[i], {HubPort, HubAddr});
     dev_is_hub = 1'b0;
   endtask
 

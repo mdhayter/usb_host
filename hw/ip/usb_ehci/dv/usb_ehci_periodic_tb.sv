@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Unit test of the periodic schedule (run.sh): usb_ehci_sched with the real packet buffer and TL-UL
-// back-end, a frame list with a random tree of interrupt queue heads and iTDs behind it, and an
-// asynchronous schedule that never has nothing to do. In place of the USB side there is a model of
-// the devices with random answers, some of them behind hubs with a transaction translator. It
-// follows the engine's reads of queue heads and iTDs in its own copy of the memory: it checks that
-// they come in the lists' order, that each transaction is the one that EHCI's rules ask for in this
+// back-end, a frame list with a random tree of interrupt queue heads, iTDs and siTDs behind it, and
+// an asynchronous schedule that never has nothing to do. In place of the USB side there is a model
+// of the devices with random answers, some of them behind hubs with a transaction translator. It
+// follows the engine's reads of these elements in its own copy of the memory: it checks that they
+// come in the lists' order, that each transaction is the one that EHCI's rules ask for in this
 // microframe, and in the end that the memory is the same.
 // Prints PASS or FAIL.
 
@@ -22,8 +22,8 @@ module usb_ehci_periodic_tb;
   localparam int unsigned NumLevels = 5;
   localparam int unsigned LevelRestore = 3;
   localparam int unsigned LevelAll = 4;
-  localparam int unsigned NumOthers = 8;  // elements that are not queue heads
-  localparam int unsigned IsoPages = 8;   // at the memory's end, for the iTDs' payload
+  localparam int unsigned NumOthers = 16;  // elements that are not queue heads
+  localparam int unsigned IsoPages = 8;   // at the memory's end, for the isochronous payload
 
   logic        clk;
   logic        rst_n = 1'b0;
@@ -207,7 +207,7 @@ module usb_ehci_periodic_tb;
 
   // What the memory should have. The model of the devices works on this. Page 0 is the frame list,
   // page 1 has the queue heads, 64 bytes each, page 2 the qTDs and other elements, and what follows
-  // is for payload, with the last pages for that of the iTDs.
+  // is for payload, with the last pages for that of iTDs and siTDs.
   logic [31:0] want [Words];
 
   function automatic logic [15:0] widx(logic [31:0] a);
@@ -271,6 +271,79 @@ module usb_ehci_periodic_tb;
     return e >= MaxQhs && e < MaxQhs + NumOthers && e % 3 == 0;
   endfunction
 
+  function automatic logic is_sitd(int unsigned e);
+    return e >= MaxQhs && e < MaxQhs + NumOthers && e % 3 == 2;
+  endfunction
+
+  function automatic logic [19:0] iso_page();
+    return 20'((Base + 32'(4 * Words)) >> 12) - 20'($urandom_range(IsoPages, 1));
+  endfunction
+
+  // The siTD's state and payload, as software makes them for one packet
+  task automatic build_sitd_state(int unsigned e, logic is_active);
+    logic [15:0] o;
+    logic [31:0] state, page0, page1;
+    int unsigned total, count;
+    logic        is_in;
+    o     = widx(other_addr(e - MaxQhs));
+    is_in = want[o + 1][31];
+    total = ($urandom_range(2) == 0) ? $urandom_range(1023) : $urandom_range(200);
+    // One start-split for each bit of the S-mask at most
+    if (!is_in && total > 188 * $countones(want[o + 2][7:0])) total = $urandom_range(188);
+    count = (total + 187) / 188;
+    if (count == 0) count = 1;
+    state        = $urandom;
+    state[25:16] = 10'(total);
+    state[15:0]  = '0;
+    state[7]     = is_active;
+    // An IN's first complete-splits can be for the siTD before. For an OUT the bit must not matter.
+    state[1]     = (is_in && !want[o + 6][0]) ? ($urandom_range(3) != 0) : ($urandom_range(7) == 0);
+    page0        = {iso_page(), 12'($urandom)};
+    page1        = {iso_page(), 12'($urandom)};
+    if (total != 0 && 1'($urandom)) page0[11:0] = 12'(4096 - $urandom_range(total, 1));
+    if (32'(page0[11:0]) + total > 4096) state[30] = 1'b0;
+    page1[4:0] = {1'b0, count != 1, 3'(count)};
+    want[o + 3] = state;
+    want[o + 4] = page0;
+    want[o + 5] = page1;
+  endtask
+
+  task automatic build_sitd(int unsigned e);
+    logic [15:0] o;
+    int unsigned first, count, other;
+    o = widx(other_addr(e - MaxQhs));
+    want[o + 1]       = {25'($urandom), 7'(e + 1)};
+    want[o + 2][15:0] = '0;
+    first = $urandom_range(7);
+    count = $urandom_range(6, 1);
+    if (want[o + 1][31]) begin
+      want[o + 2][first[4:0]] = 1'b1;
+      for (int unsigned i = 0; i < count; i++) want[o + 2][5'(8 + (first + 2 + i) % 8)] = 1'b1;
+      if ($urandom_range(5) == 0) want[o + 2][15:0] = 16'($urandom);
+    end else begin
+      for (int unsigned i = 0; i < count; i++) want[o + 2][5'((first + i) % 8)] = 1'b1;
+    end
+    other = MaxQhs + 2 + 3 * $urandom_range((NumOthers - 3) / 3);
+    want[o + 6] = 1'($urandom) ? ($urandom | 32'h1) : other_addr(other - MaxQhs);
+    build_sitd_state(e, $urandom_range(3) != 0);
+  endtask
+
+  // Two siTDs of one IN endpoint that take turns, with complete-splits in the next frame (EHCI 1.0
+  // cases 2a and 2b)
+  task automatic build_sitd_pair(int unsigned e);
+    logic [15:0] o, other;
+    o     = widx(other_addr(e - MaxQhs));
+    other = widx(other_addr(e + 3 - MaxQhs));
+    want[o + 1][31]   = 1'b1;
+    want[o + 2][15:0] = 1'($urandom) ? 16'hc310 : 16'h7d01;
+    want[other + 2]   = want[o + 2];
+    want[other + 1]   = {want[o + 1][31:7], 7'(e + 4)};
+    want[o + 6]       = other_addr(e + 3 - MaxQhs);
+    want[other + 6]   = other_addr(e - MaxQhs);
+    build_sitd_state(e, 1'b1);
+    build_sitd_state(e + 3, 1'b1);
+  endtask
+
   // Software gives an iTD a transaction for microframe u.
   task automatic build_itd_xact(int unsigned e, logic [2:0] u, logic is_active);
     logic [15:0] o;
@@ -294,8 +367,7 @@ module usb_ehci_periodic_tb;
     logic [15:0] o;
     o = widx(other_addr(e - MaxQhs));
     for (int unsigned i = 0; i < 7; i++) begin
-      want[o + 9 + 16'(i)][31:12] = 20'((Base + 32'(4 * Words)) >> 12) -
-                                    20'($urandom_range(IsoPages, 1));
+      want[o + 9 + 16'(i)][31:12] = iso_page();
     end
     want[o + 9][6:0]   = 7'(e + 1);
     want[o + 10][10:0] = 11'(($urandom_range(3) == 0) ? $urandom_range(1100, 1) :
@@ -414,12 +486,23 @@ module usb_ehci_periodic_tb;
     for (int unsigned e = MaxQhs; e < MaxQhs + NumOthers; e++) begin
       want[widx(other_addr(e - MaxQhs)) + 1] = 32'h1;
       if (is_itd(e)) build_itd(e);
+      if (is_sitd(e)) build_sitd(e);
       if (e == Restore) begin
         level[e]   = LevelRestore;
         branch[e]  = 0;
         in_tree[e] = 1'b1;
       end else if (e % 3 == 1) begin
         build_save(e);
+      end
+    end
+    for (int unsigned e = MaxQhs + 2; e < MaxQhs + 2 + 12; e += 6) begin
+      if (1'($urandom)) begin
+        build_sitd_pair(e);
+        for (int unsigned i = 0; i < 2; i++) begin
+          level[e + 3 * i]   = 2;
+          branch[e + 3 * i]  = i;
+          in_tree[e + 3 * i] = 1'b1;
+        end
       end
     end
     for (int unsigned f = 0; f < 1024; f++) begin
@@ -480,15 +563,15 @@ module usb_ehci_periodic_tb;
     end
   end
 
-  // The next queue head or iTD in the walk after place, or the number that means none
+  // The next queue head, iTD or siTD in the walk after place, or the number that means none
   function automatic int unsigned next_visit();
     logic        unused_there;
     logic [31:0] unused_back;
     follow(next_visit, unused_there, unused_back);
   endfunction
 
-  // Follows the pointers as EHCI 1.0 section 4.12.2.2.1 says, to the next queue head or iTD, and
-  // what holds there.
+  // Follows the pointers as EHCI 1.0 section 4.12.2.2.1 says, to the next queue head, iTD or
+  // siTD, and what holds there.
   function automatic void follow(output int unsigned q, output logic there,
                                  output logic [31:0] back);
     logic [31:0] link, normal, other;
@@ -505,7 +588,7 @@ module usb_ehci_periodic_tb;
         q = 32'(link[11:6]);
         return;
       end
-      if (link[2:1] == 2'd0 && !there) begin
+      if (link[1] == 1'b0 && !there) begin
         q = MaxQhs + ((link & 32'hffff_ffe0) - other_addr(0)) / 64;
         return;
       end
@@ -631,13 +714,109 @@ module usb_ehci_periodic_tb;
     want_xact  = want[widx(other_addr(e - MaxQhs)) + 1 + 16'(walk_frindex[2:0])][31];
   endtask
 
+  // The siTD that the engine works on, which it can come to by a back pointer, and what it must
+  // read next, if it isn't the next element
+  typedef enum logic [1:0] {
+    SitdListed,
+    SitdBefore,  // by the back pointer
+    SitdAgain    // the one in the list, as the one before has ended
+  } sitd_way_e;
+  int unsigned sitd = 0;
+  sitd_way_e   sitd_way = SitdListed;
+  sitd_way_e   sitd_next = SitdListed;
+  logic        sitd_usbint = 1'b0;     // in this visit
+  logic        sitd_usberrint = 1'b0;
+  int unsigned sitd_tries = 0;
+  int unsigned sitds_missed = 0;
+  int unsigned sitds_before = 0;
+  int unsigned sitds_again = 0;
+  int unsigned sitd_both = 0;
+
+  // The engine writes the state with zeros in the reserved bits.
+  task automatic store_sitd(logic [31:0] state, logic failed);
+    logic [15:0] o;
+    logic        unused_state;
+    unused_state = ^state[29:26];
+    o           = widx(other_addr(sitd - MaxQhs));
+    want[o + 3] = {state[31:30], 4'd0, state[25:0]};
+    want[o + 5] = {want[o + 5][31:12], 7'd0, want[o + 5][4:0]};
+    // Two siTDs that end in one visit set USBSTS once.
+    want_usbints    += 32'(!state[7] && state[31] && !sitd_usbint);
+    want_usberrints += 32'(failed && !sitd_usberrint);
+    sitd_usbint      = sitd_usbint || (!state[7] && state[31]);
+    sitd_usberrint   = sitd_usberrint || failed;
+    if (!state[7] && sitd_way == SitdBefore) sitd_next = SitdAgain;
+  endtask
+
+  task automatic visit_sitd(int unsigned e);
+    logic [15:0] o;
+    logic [31:0] state, back;
+    logic [7:0]  s_mask, c_mask;
+    logic [2:0]  u, u_before;
+    logic        complete, there;
+    int unsigned want_e;
+    sitd_way = sitd_next;
+    unique case (sitd_next)
+      SitdBefore: check(other_addr(e - MaxQhs) == want[widx(other_addr(place - MaxQhs)) + 6],
+                        "the siTD before");
+      SitdAgain:  check(e == place, "the siTD in the list again");
+      default: begin
+        follow(want_e, there, back);
+        check(walking && !want_xact && !there && e == want_e,
+              $sformatf("siTD %0d after %0d", e, place));
+        recovery       = there;
+        way_back       = back;
+        want_retry     = 1'b0;
+        place          = e;
+        sitd_usbint    = 1'b0;
+        sitd_usberrint = 1'b0;
+      end
+    endcase
+    sitd_next  = SitdListed;
+    sitd       = e;
+    sitd_tries = 0;
+    u          = walk_frindex[2:0];
+    u_before   = u - 3'd1;
+    o          = widx(other_addr(e - MaxQhs));
+    s_mask     = want[o + 2][7:0];
+    c_mask     = want[o + 2][15:8];
+    state      = want[o + 3];
+    complete   = want[o + 1][31] && state[1];
+    if (!state[7]) begin
+      if (sitd_way == SitdBefore) sitd_next = SitdAgain;
+    end else if (sitd_way == SitdAgain) begin
+      sitds_again++;
+      state[1]  = 1'b0;
+      want_xact = (u == 3'd0) && s_mask[0];
+      sitd_both += 32'(want_xact);
+      store_sitd(state, 1'b0);
+    end else if (sitd_way == SitdListed && complete && !want[o + 6][0] &&
+                 (u == 3'd0 || (u == 3'd1 && !s_mask[0]))) begin
+      sitd_next = SitdBefore;
+    end else if ((sitd_way == SitdBefore &&
+                  (!complete || (c_mask[7] && !state[15]) ||
+                   (u == 3'd1 && c_mask[0] && !state[8]))) ||
+                 (complete && c_mask[u] && c_mask[u_before] && !state[5'(8 + 32'(u_before))])) begin
+      sitds_missed++;
+      state[7] = 1'b0;
+      state[2] = 1'b1;
+      store_sitd(state, 1'b1);
+    end else begin
+      want_xact = complete ? c_mask[u] : s_mask[u];
+      sitds_before += 32'(want_xact && sitd_way == SitdBefore);
+    end
+  endtask
+
+  logic iso_received = 1'b0;  // payload of the element that the engine works on
   // Follows the reads. The engine takes the microframe as it begins the walk.
   initial begin
     forever begin
       @(negedge clk);
-      if (req_valid && req_ready && req.we && place >= MaxQhs && place < MaxQhs + NumOthers &&
-          req.addr[31:5] == 27'(other_addr(place - MaxQhs) >> 5)) begin
-        check(!u_dut.u_walk.moving_q, "an iTD's data is in memory before its status");
+      if (req_valid && req_ready && req.we && req.addr >= 30'(other_addr(0) >> 2) &&
+          req.addr < 30'(other_addr(NumOthers) >> 2)) begin
+        check(!(iso_received && u_dut.u_walk.moving_q),
+              "isochronous data is in memory before its status");
+        iso_received = 1'b0;
       end
       if (req_valid && req_ready && !req.we) begin
         if (req.addr[31:12] == Base[31:12]) begin
@@ -656,12 +835,17 @@ module usb_ehci_periodic_tb;
           walking   = 1'b1;
           recovery  = 1'b0;
           want_xact = 1'b0;
+          check(sitd_next == SitdListed, "it reads the siTD in the list again");
           place     = MaxQhs + NumOthers;
         end else if (req.addr >= 30'(qh_addr(0) >> 2) && req.addr < 30'(qh_addr(MaxQhs) >> 2)) begin
           visit(32'(req.addr[11:6]));
         end else if (req.addr >= 30'(other_addr(0) >> 2) &&
-                     req.addr < 30'(other_addr(NumOthers) >> 2) && req.len == 4'd15) begin
-          visit_itd(MaxQhs + (32'({req.addr, 2'd0}) - other_addr(0)) / 64);
+                     req.addr < 30'(other_addr(NumOthers) >> 2)) begin
+          if (req.len == 4'd15) begin
+            visit_itd(MaxQhs + (32'({req.addr, 2'd0}) - other_addr(0)) / 64);
+          end else if (req.len == 4'd6) begin
+            visit_sitd(MaxQhs + (32'({req.addr, 2'd0}) - other_addr(0)) / 64);
+          end
         end
       end
     end
@@ -939,8 +1123,9 @@ module usb_ehci_periodic_tb;
         if (!error) want[widx(a)][8*a[1:0]+:8] = usb_wdata;
         @(negedge clk);
       end
-      usb_we   = 1'b0;
-      t[27:16] = error ? '0 : 12'(n);
+      usb_we       = 1'b0;
+      iso_received = !error && n != 0;
+      t[27:16]     = error ? '0 : 12'(n);
     end else begin
       iso_outs++;
       for (int unsigned i = 0; i < len; i++) begin
@@ -957,6 +1142,182 @@ module usb_ehci_periodic_tb;
     want[d] = t;
     want_usbints    += 32'(t[15]);
     want_usberrints += 32'(error || want[o + 11][1]);
+    answer(flags, pid, 11'(n));
+  endtask
+
+  int unsigned sitd_outs = 0;
+  int unsigned sitd_starts = 0;
+  int unsigned sitd_parts = 0;
+  int unsigned sitd_lasts = 0;
+  int unsigned sitd_nyets = 0;
+  int unsigned sitd_retries = 0;
+  int unsigned sitd_errors = 0;
+  int unsigned sitd_crossings = 0;
+
+  // The packet of siTD number sitd goes on by n bytes.
+  function automatic logic [31:0] move_sitd(logic [31:0] state, int unsigned n);
+    logic [15:0] o;
+    int unsigned pos;
+    o                 = widx(other_addr(sitd - MaxQhs));
+    pos               = 32'(want[o + 4][11:0]) + n;
+    want[o + 4][11:0] = 12'(pos);
+    sitd_crossings   += pos / 4096;
+    move_sitd         = state;
+    move_sitd[30]     = state[30] || (pos >= 4096);
+    move_sitd[25:16]  = state[25:16] - 10'(n);
+  endfunction
+
+  // Where byte i of the split's payload is
+  function automatic logic [31:0] sitd_payload_addr(int unsigned i);
+    logic [15:0] o;
+    int unsigned pos;
+    o   = widx(other_addr(sitd - MaxQhs));
+    pos = 32'(want[o + 4][11:0]) + i;
+    return {(want[o + 3][30] || pos >= 4096) ? want[o + 5][31:12] : want[o + 4][31:12], 12'(pos)};
+  endfunction
+
+  task automatic serve_sitd(xact_req_t r);
+    logic [15:0] o;
+    logic [31:0] state, a;
+    logic [2:0]  u;
+    logic [3:0]  pid;
+    logic [1:0]  tp;
+    logic        is_in, complete, last, failed, unused_req;
+    int unsigned len, n;
+    xact_split_t split;
+    xact_flags_t flags;
+    unused_req = ^{r.periodic, r.addr};
+    o          = widx(other_addr(sitd - MaxQhs));
+    u          = walk_frindex[2:0];
+    state      = want[o + 3];
+    is_in      = want[o + 1][31];
+    complete   = is_in && state[1];
+    tp         = want[o + 5][4:3];
+    len        = 32'(state[25:16]);
+    if (len > (is_in ? 192 : 188)) len = is_in ? 192 : 188;
+    split = '{en:       1'b1,
+              complete: complete,
+              hub_addr: want[o + 1][22:16],
+              port:     want[o + 1][30:24],
+              s:        !is_in && (tp == 2'd0 || tp == 2'd1),
+              e:        !is_in && (tp == 2'd0 || tp == 2'd3),
+              ep_type:  2'd1};
+    check(r.kind == (is_in ? XactIn : XactOut) && r.endp == want[o + 1][11:8] && !r.data1 &&
+          32'(r.len) == len && r.iso && !r.low_on_full && r.split == split && r.uframe == u,
+          "the request of an siTD");
+    flags  = '0;
+    pid    = '0;
+    n      = 0;
+    failed = 1'b0;
+    want_xact = 1'b0;
+    if (r.uframe != frindex[2:0] || $urandom_range(9) == 0) begin
+      if (sitd_tries != 0) begin
+        // No time to send it again
+        sitd_errors++;
+        state[5'(8 + 32'(u))] = 1'b1;
+        state[7] = 1'b0;
+        state[3] = 1'b1;
+        store_sitd(state, 1'b1);
+      end
+      refuse();
+      return;
+    end
+    if (!complete) begin
+      failed = ($urandom_range(15) == 0);
+      flags.aborted = failed;
+      if (is_in) begin
+        sitd_starts++;
+        state[1] = !failed;
+      end else begin
+        sitd_outs++;
+        for (int unsigned i = 0; i < len; i++) begin
+          usb_raddr = {r.slot, 10'(i)};
+          @(negedge clk);
+          a = sitd_payload_addr(i);
+          check(usb_rdata == want[widx(a)][8*a[1:0]+:8], "a payload byte of an siTD");
+        end
+        if (!failed) begin
+          state    = move_sitd(state, len);
+          state[7] = (want[o + 5][2:0] != 3'd1);
+          want[o + 5][2:0] = want[o + 5][2:0] - 3'd1;
+          want[o + 5][4:3] = (tp == 2'd0 || tp == 2'd3) ? 2'd0 :
+                             (want[o + 5][2:0] == 3'd1) ? 2'd3 : 2'd2;
+        end
+      end
+      if (failed) begin
+        state[7] = 1'b0;
+        state[3] = 1'b1;
+      end
+      store_sitd(state, failed);
+      answer(flags, pid, 0);
+      return;
+    end
+    last = (want[o + 2][15:8] & ~(state[15:8] | 8'(1 << u))) == '0;
+    state[5'(8 + 32'(u))] = 1'b1;
+    unique case ($urandom_range(9))
+      0: begin
+        // The translator's error, or more bytes than there should be
+        if (1'($urandom)) begin
+          pid      = PidPreErr;
+          state[6] = 1'b1;
+        end else begin
+          pid            = PidMData;
+          flags.overflow = 1'b1;
+          state[4]       = 1'b1;
+          n              = len;
+        end
+        failed   = 1'b1;
+        state[7] = 1'b0;
+      end
+      1, 2, 3: begin
+        if (1'($urandom)) flags = 7'(1 << $urandom_range(5, 1));
+        else pid = 1'($urandom) ? PidNak : PidStall;
+        if (sitd_tries != 2) begin
+          sitd_retries++;
+          sitd_tries++;
+          want_xact = 1'b1;
+          answer(flags, pid, 0);
+          return;
+        end
+        failed   = 1'b1;
+        state[7] = 1'b0;
+        state[3] = 1'b1;
+      end
+      4, 5: begin
+        pid      = PidNyet;
+        state[7] = !last;
+        sitd_nyets += 32'(last);
+      end
+      default: begin
+        pid = PidMData;
+        n   = $urandom_range(len);
+        if ($urandom_range(2) == 0) begin
+          pid      = 1'($urandom) ? PidData0 : PidData1;
+          state[7] = 1'b0;
+          sitd_lasts++;
+        end else begin
+          sitd_parts++;
+          if (last) begin
+            failed   = 1'b1;
+            state[7] = 1'b0;
+            state[3] = 1'b1;
+          end
+        end
+      end
+    endcase
+    for (int unsigned i = 0; i < n; i++) begin
+      a         = sitd_payload_addr(i);
+      usb_we    = 1'b1;
+      usb_waddr = {r.slot, 10'(i)};
+      usb_wdata = 8'($urandom);
+      if (!flags.overflow) want[widx(a)][8*a[1:0]+:8] = usb_wdata;
+      @(negedge clk);
+    end
+    usb_we = 1'b0;
+    if (!flags.overflow) state = move_sitd(state, n);
+    iso_received = !flags.overflow && n != 0;
+    sitd_errors += 32'(failed);
+    store_sitd(state, failed);
     answer(flags, pid, 11'(n));
   endtask
 
@@ -988,9 +1349,10 @@ module usb_ehci_periodic_tb;
     qtd_token_t  t;
     xact_flags_t flags;
     logic [3:0]  pid;
-    int unsigned max_packet, expect_len, n;
+    int unsigned max_packet, expect_len, n, from;
     xact_split_t split;
     flags = '0;
+    from  = is_sitd(place) ? sitd : place;
     if (!r.periodic) begin
       check(r.addr >= 7'd100, "an asynchronous transaction");
       asyncs++;
@@ -1013,13 +1375,14 @@ module usb_ehci_periodic_tb;
     end
     check(!(want_retry && r.uframe != frindex[2:0] && since_uframe > 10),
           "nothing is sent again in the next microframe");
-    check(want_xact && r.addr == 7'(place + 1), $sformatf("a transaction for device %0d", r.addr));
-    if (!want_xact || r.addr != 7'(place + 1)) begin
+    check(want_xact && r.addr == 7'(from + 1), $sformatf("a transaction for device %0d", r.addr));
+    if (!want_xact || r.addr != 7'(from + 1)) begin
       answer(flags, PidNak, 0);
       return;
     end
     if (place >= MaxQhs) begin
-      serve_itd(r);
+      if (is_sitd(place)) serve_sitd(r);
+      else serve_itd(r);
       return;
     end
     t          = ov[6];
@@ -1172,13 +1535,22 @@ module usb_ehci_periodic_tb;
     u_mem.mem[widx(a)][7] = 1'b1;
   endtask
 
-  // Software arms an iTD again, in the time after the walk.
+  // Software arms an iTD or siTD again, in the time after the walk.
   task automatic test_rearm();
     int unsigned e;
     logic [2:0]  u;
     e = MaxQhs + $urandom_range(NumOthers - 1);
-    if (!is_itd(e)) return;
+    if (!is_itd(e) && !is_sitd(e)) return;
     while (want_walk || u_dut.u_walk.per_q) @(negedge clk);
+    if (is_sitd(e)) begin
+      if (want[widx(other_addr(e - MaxQhs)) + 3][7]) return;
+      build_sitd_state(e, 1'b1);
+      for (int unsigned i = 3; i < 6; i++) begin
+        u_mem.mem[widx(other_addr(e - MaxQhs)) + 16'(i)] =
+          want[widx(other_addr(e - MaxQhs)) + 16'(i)];
+      end
+      return;
+    end
     u = 3'($urandom);
     if (want[widx(other_addr(e - MaxQhs)) + 1 + 16'(u)][31]) return;
     build_itd_xact(e, u, 1'b1);
@@ -1302,7 +1674,7 @@ module usb_ehci_periodic_tb;
           enable = 1'b1;
         end
         if (i % 4 == 0 && $urandom_range(10) == 0) test_inactivate();
-        repeat (2) test_rearm();
+        if (1'($urandom)) repeat (4) test_rearm();
         if ($urandom_range(20) == 0) begin
           repeat ($urandom_range(300)) @(negedge clk);
           async_enable = !async_enable;
@@ -1340,6 +1712,15 @@ module usb_ehci_periodic_tb;
              iso_ins, iso_outs, iso_errors, iso_babbles, iso_crossings);
     check(iso_ins > 500 && iso_outs > 500 && iso_errors > 100 && iso_babbles > 20 &&
           iso_crossings > 100, "enough of the iTDs");
+    $display("siTDs: %0d OUT and %0d IN start-splits, %0d parts, %0d last parts, %0d last NYETs",
+             sitd_outs, sitd_starts, sitd_parts, sitd_lasts, sitd_nyets);
+    $display("%0d retries, %0d errors, %0d missed, %0d crossings, %0d by a back pointer",
+             sitd_retries, sitd_errors, sitds_missed, sitd_crossings, sitds_before);
+    $display("%0d read again, %0d of them with a start-split", sitds_again, sitd_both);
+    check(sitd_outs > 300 && sitd_starts > 300 && sitd_parts > 100 && sitd_lasts > 50 &&
+          sitd_nyets > 10 && sitd_retries > 50 && sitd_errors > 50 && sitds_missed > 20 &&
+          sitd_crossings > 20 && sitds_before > 20 && sitds_again > 100 && sitd_both > 10,
+          "enough of the siTDs");
     $display("%0d qTDs, %0d halts, %0d overruns, %0d with Mult above 1", completed, halts, overruns,
              high_bandwidth);
     check(transactions > 1000 && completed > 300 && halts > 50 && overruns > 100 &&
