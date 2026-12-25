@@ -23,14 +23,28 @@ rules=$pavona/hw/lint/tools/veriblelint
 
 rm -rf "$build/lint"
 mkdir -p "$build/lint"
+
+# Each top is linted in the background, half as many at a time as there are processors. A log file
+# that is still there at the end belongs to one that failed.
+jobs_max=$((($(nproc) + 1) / 2))
+in_background() {
+  local log=$build/lint/$1.log
+  shift
+  while [[ $(jobs -pr | wc -l) -ge $jobs_max ]]; do
+    wait -n || true
+  done
+  ("$@" > "$log" 2>&1 && rm "$log") &
+}
 lint_top() {
-  (cd "$(dirname "$vc")" && verilator --lint-only --timing -Wall -f "$vc" --top-module "$1") ||
-    failed=1
+  cd "$(dirname "$vc")" && verilator --lint-only --timing -Wall -f "$vc" --top-module "$1"
+}
+lint_tb() {
+  setup_core "lowrisc:dv:$1" "$build/lint/$1"
+  lint_top "$1"
 }
 for core in "$ip"/dv/*_tb.core; do
   tb=$(basename "$core" .core)
-  setup_core "lowrisc:dv:$tb" "$build/lint/$tb"
-  lint_top "$tb"
+  in_background "$tb" lint_tb "$tb"
 done
 
 # Each module by itself, since Verilator says little about a module that its top doesn't use.
@@ -41,7 +55,14 @@ for f in "$ip"/rtl/*.sv; do
     echo "$f: not in usb_ehci.core, so Verilator does not see it"
     failed=1
   elif [[ $name != *_pkg ]]; then
-    lint_top "$name"
+    in_background "$name" lint_top "$name"
+  fi
+done
+wait
+for log in "$build"/lint/*.log; do
+  if [[ -f $log ]]; then
+    cat "$log"
+    failed=1
   fi
 done
 [[ $failed -eq 0 ]] || die "lint failed"
