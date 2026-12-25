@@ -61,8 +61,7 @@ module usb_ehci_link_tb;
     .rx_busy_o  (rx_busy),
     .utmi_ctrl_i(ctrl),
     .utmi_req_o (req),
-    .utmi_rsp_i (rsp),
-    .tx_lost_i  (tx_lost)
+    .utmi_rsp_i (rsp)
   );
 
   usb_ehci_utmi_device u_device (
@@ -103,6 +102,7 @@ module usb_ehci_link_tb;
   always_comb begin
     rsp          = phy_rsp;
     rsp.rx_error = phy_rsp.rx_error && !rx_error_q;
+    rsp.tx_lost  = tx_lost;
     if (echo_en && echo_tail != '0) begin
       rsp.rx_active = 1'b1;
       rsp.rx_valid  = 1'b1;

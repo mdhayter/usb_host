@@ -155,6 +155,7 @@
     { name:    "utmi_rsp",
       desc:    '''
                UTMI+ Level 3 signals from each port's PHY: TxReady, receive data, RxValid, RxActive, RxError, LineState, HostDisconnect, VbusValid and the serial-mode receive signals (D+, D- and the differential receiver).
+               One is not of UTMI+: tx_lost, a pulse when a ULPI PHY breaks off the packet that is sent, and otherwise 0.
                ''',
       type:    "uni",
       act:     "rcv",

@@ -321,7 +321,7 @@ module usb_ehci_ulpi_phy
 
   logic unused_bits;
   assign unused_bits = ^{sent_cmd[7:6], rx.tx_ready, rx.line_state, rx.host_disconnect,
-                         rx.vbus_valid, rx.serial_rx_dp, rx.serial_rx_dm, rx.serial_rx_d, func[7],
-                         func[5], otg[7:6], otg[4:3], otg[0]};
+                         rx.vbus_valid, rx.serial_rx_dp, rx.serial_rx_dm, rx.serial_rx_d,
+                         rx.tx_lost, func[7], func[5], otg[7:6], otg[4:3], otg[0]};
 
 endmodule

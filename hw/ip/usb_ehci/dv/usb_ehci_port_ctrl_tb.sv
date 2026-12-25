@@ -129,8 +129,7 @@ module usb_ehci_port_ctrl_tb;
       .rx_busy_o  (rx_busy),
       .utmi_ctrl_i(ctrl[p]),
       .utmi_req_o (req[p]),
-      .utmi_rsp_i (rsp[p]),
-      .tx_lost_i  (tx_lost[p])
+      .utmi_rsp_i (rsp[p])
     );
 
     logic        host_busy, dev_busy;
@@ -165,7 +164,8 @@ module usb_ehci_port_ctrl_tb;
     assign dev_chirp[p] = (u_device.ds_state == u_device.DsChirp);
 
     always_comb begin
-      rsp[p] = phy_rsp[p];
+      rsp[p]                 = phy_rsp[p];
+      rsp[p].tx_lost         = tx_lost[p];
       rsp[p].line_state      = stuck_k ? LineStateK : phy_rsp[p].line_state ^ flip;
       rsp[p].host_disconnect = phy_rsp[p].host_disconnect ^ flip[0];
     end

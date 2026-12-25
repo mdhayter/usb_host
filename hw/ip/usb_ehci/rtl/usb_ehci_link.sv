@@ -56,13 +56,12 @@ module usb_ehci_link
   // UTMI+: the control signals from port control, which pass through, and the PHY
   input  utmi_req_t       utmi_ctrl_i,
   output utmi_req_t       utmi_req_o,
-  input  utmi_rsp_t       utmi_rsp_i,
-  input  logic            tx_lost_i   // from the ULPI adapter: the PHY broke off the packet
+  input  utmi_rsp_t       utmi_rsp_i
 );
 
-  // Cycles after a high-speed packet in which tx_lost_i may still come for its last byte: the byte
+  // Cycles after a high-speed packet in which tx_lost may still come for its last byte: the byte
   // is on the ULPI bus a cycle after it was taken, for two cycles if the PHY stuffs a bit, and
-  // tx_lost_i is a register.
+  // tx_lost is a register.
   localparam logic [12:0] HighEndWait = 13'd2;
 
   typedef enum logic [2:0] {
@@ -238,7 +237,7 @@ module usb_ehci_link
       default: state_d = StIdle;
     endcase
 
-    if (state_q != StIdle && (tx_lost_i || wait_end)) begin
+    if (state_q != StIdle && (utmi_rsp_i.tx_lost || wait_end)) begin
       src_done  = 1'b0;
       src_abort = 1'b1;
       wait_d    = '0;

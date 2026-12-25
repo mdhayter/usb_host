@@ -392,7 +392,7 @@ It has all three speeds, the low-speed packets on a full-speed bus (`XcvrSelect`
   The RX CMD that the PHY sends right after that reset is its only report of a device and a VBUS that were there before, so the adapter takes it.
   Its own reset must be active while the PHY is in reset or without power, because the PHY then forgets its registers.
 - **Packets that the PHY interrupts:** a TXCMD that loses against an RX CMD is sent again, and the controller sees only a wait.
-  A packet that the PHY breaks off later, or never takes, cannot be saved, and UTMI+ has no signal for it: the adapter drops the rest and pulses `tx_lost_o`.
+  A packet that the PHY breaks off later, or never takes, cannot be saved, and UTMI+ has no signal for it: the adapter drops the rest and pulses `tx_lost`, which `utmi_rsp_t` has besides the signals of UTMI+.
   To the device it is a broken packet, and the transaction ends in a timeout like any other error on the wire.
 - **Serial mode:** while `serial_en` is high the PHY is in its 6-pin serial mode, and the adapter passes the companion's signals on, with a register in each direction and a synchronizer for what comes from the PHY.
   It leaves the mode for about half a microsecond to write a control register, to access another one, or when the PHY's interrupt reports a change of VBUS, and it waits for the end of the companion's packet first.

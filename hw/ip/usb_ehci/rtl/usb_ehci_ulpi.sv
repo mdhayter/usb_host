@@ -21,7 +21,7 @@
 //   register, not yet in the PHY.
 // - If the PHY interrupts the TXCMD, the adapter sends it again, and the client sees only a wait. A
 //   packet interrupted later can't be saved: the adapter takes the rest of it, drops it, and tells
-//   with a pulse on tx_lost_o. The device gets a broken packet, as after an error on the line.
+//   with a pulse on tx_lost. The device gets a broken packet, as after an error on the line.
 // - The client keeps the gaps between packets. Only the one between two packets of its own at high
 //   speed is kept here too: it counts from STP, and the client can't see when that is. A packet of
 //   one byte is taken before the PHY has its TXCMD.
@@ -63,7 +63,6 @@ module usb_ehci_ulpi
 
   input  utmi_req_t   utmi_req_i,
   output utmi_rsp_t   utmi_rsp_o,
-  output logic        tx_lost_o,
 
   // Access to the PHY's other registers: a pulse on reg_req_i, answered by a pulse on reg_done_o.
   // An access that the PHY interrupts is tried again. Writes to the registers above are not
@@ -616,7 +615,6 @@ module usb_ehci_ulpi
     end
   end
 
-  assign tx_lost_o   = tx_lost_q;
   assign reg_done_o  = reg_done_q;
   assign reg_rdata_o = reg_rdata_q;
 
@@ -767,6 +765,7 @@ module usb_ehci_ulpi
     utmi_rsp_o.serial_rx_dp    = rx_cmd[0];
     utmi_rsp_o.serial_rx_dm    = rx_cmd[1];
     utmi_rsp_o.serial_rx_d     = ser_rcv_q;
+    utmi_rsp_o.tx_lost         = tx_lost_q;
   end
 
   logic unused_req;

@@ -59,7 +59,7 @@ module ulpi_link (
   utmi_rsp_t  utmi_rsp;
   logic [7:0] func_q, otg_q, ulpi_oe;
   logic       ctrl_write, ctrl_wait_q, ctrl_done;
-  logic       adapter_done, tx_lost;
+  logic       adapter_done;
   logic       first_q, sending_q, last_q;  // last_q: the last byte is taken, and STP follows
   logic       offered, nopid;
   logic [4:0] gap_q;
@@ -72,7 +72,6 @@ module ulpi_link (
     .clk_i         (clk),
     .utmi_req_i    (utmi_req),
     .utmi_rsp_o    (utmi_rsp),
-    .tx_lost_o     (tx_lost),
     .reg_req_i     (reg_req && !ctrl_write),
     .reg_we_i      (reg_we),
     .reg_addr_i    (reg_addr),
@@ -98,8 +97,8 @@ module ulpi_link (
   assign offered  = tx_valid && (gap_q == '0) && !last_q;
   assign nopid    = first_q && (tx_data == TxCmdNoPid);
   assign tx_ack   = offered && (nopid || utmi_rsp.tx_ready);
-  assign tx_done  = sending_q && stp_o && !tx_lost;
-  assign tx_abort = tx_lost;
+  assign tx_done  = sending_q && stp_o && !utmi_rsp.tx_lost;
+  assign tx_abort = utmi_rsp.tx_lost;
 
   always_comb begin
     utmi_req             = '0;

@@ -22,7 +22,6 @@ module usb_ehci_ulpi_tb;
   logic        rst_n = 1'b0;
   utmi_req_t   req, phy_req;
   utmi_rsp_t   rsp, phy_rsp;
-  logic        tx_lost;
   logic        reg_req = 1'b0;
   logic        reg_we = 1'b0;
   logic [5:0]  reg_addr = '0;
@@ -61,7 +60,6 @@ module usb_ehci_ulpi_tb;
     .rst_ni        (rst_n),
     .utmi_req_i    (req),
     .utmi_rsp_o    (rsp),
-    .tx_lost_o     (tx_lost),
     .reg_req_i     (reg_req),
     .reg_we_i      (reg_we),
     .reg_addr_i    (reg_addr),
@@ -132,7 +130,7 @@ module usb_ehci_ulpi_tb;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) lost <= 0;
-    else if (tx_lost) lost <= lost + 1;
+    else if (rsp.tx_lost) lost <= lost + 1;
   end
 
   task automatic check(logic ok, string what);

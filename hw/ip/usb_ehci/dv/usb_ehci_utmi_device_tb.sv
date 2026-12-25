@@ -150,8 +150,8 @@ module usb_ehci_utmi_device_tb;
     check(high_speed == (speed == SpeedHigh), "speed after the reset");
   endtask
 
-  logic unused_serial;
-  assign unused_serial = ^{rsp.serial_rx_dp, rsp.serial_rx_dm, rsp.serial_rx_d};
+  logic unused_bits;
+  assign unused_bits = ^{rsp.serial_rx_dp, rsp.serial_rx_dm, rsp.serial_rx_d, rsp.tx_lost};
 
   initial begin
     int unsigned ka_before;

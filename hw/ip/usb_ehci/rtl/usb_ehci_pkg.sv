@@ -102,6 +102,8 @@ package usb_ehci_pkg;
     logic         serial_rx_dp;
     logic         serial_rx_dm;
     logic         serial_rx_d;     // the differential receiver
+    // Not of UTMI+: a pulse when a ULPI PHY breaks off the packet that we send, else 0
+    logic         tx_lost;
   } utmi_rsp_t;
 
   // RxEvent of an RX CMD, its bits 5:4, when the PHY reports a receive error, and when it reports

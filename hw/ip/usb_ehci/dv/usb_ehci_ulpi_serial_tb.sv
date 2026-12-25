@@ -25,7 +25,6 @@ module usb_ehci_ulpi_serial_tb;
   logic        rst_usb_n, phy_rst_n, running, clk_lost;
   utmi_req_t   req = '0;
   utmi_rsp_t   rsp;
-  logic        tx_lost;
   logic        reg_req = 1'b0;
   logic        reg_we = 1'b0;
   logic [5:0]  reg_addr = '0;
@@ -73,7 +72,6 @@ module usb_ehci_ulpi_serial_tb;
     .rst_ni        (rst_usb_n),
     .utmi_req_i    (req),
     .utmi_rsp_o    (rsp),
-    .tx_lost_o     (tx_lost),
     .reg_req_i     (reg_req),
     .reg_we_i      (reg_we),
     .reg_addr_i    (reg_addr),
@@ -178,7 +176,7 @@ module usb_ehci_ulpi_serial_tb;
     // With more than one RX CMD the adapter takes them for the mode, and drives its three pins.
     check(rx_cmd_first ? (link_oe == '0 || !dir || rx_cmd_len > 1) : (link_oe & phy_oe) == '0,
           "both drive the bus");
-    check(!tx_lost && !clk_lost && !rsp.rx_active && !rsp.rx_valid, "nothing lost or received");
+    check(!rsp.tx_lost && !clk_lost && !rsp.rx_active && !rsp.rx_valid, "nothing lost or received");
     away = (serial_expected && !serial) ? away + 1 : 0;
     if (away > max_away) max_away = away;
   end

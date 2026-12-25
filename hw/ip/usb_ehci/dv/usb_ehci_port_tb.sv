@@ -47,7 +47,6 @@ module usb_ehci_port_tb;
   logic            buf_we;
   utmi_req_t       ctrl, req;
   utmi_rsp_t       rsp;
-  logic            tx_lost;
 
   usb_ehci_xact u_xact (
     .clk_i        (clk),
@@ -144,8 +143,7 @@ module usb_ehci_port_tb;
     .rx_busy_o  (rx_busy),
     .utmi_ctrl_i(ctrl),
     .utmi_req_o (req),
-    .utmi_rsp_i (rsp),
-    .tx_lost_i  (tx_lost)
+    .utmi_rsp_i (rsp)
   );
 
   // The PHY's side: the ULPI bus, and the UTMI+ signals behind it
@@ -163,7 +161,6 @@ module usb_ehci_port_tb;
     .rst_ni        (rst_n),
     .utmi_req_i    (req),
     .utmi_rsp_o    (rsp),
-    .tx_lost_o     (tx_lost),
     .reg_req_i     (1'b0),
     .reg_we_i      (1'b0),
     .reg_addr_i    ('0),

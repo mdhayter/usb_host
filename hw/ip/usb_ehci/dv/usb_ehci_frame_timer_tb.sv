@@ -80,8 +80,7 @@ module usb_ehci_frame_timer_tb;
     .rx_busy_o  (rx_busy),
     .utmi_ctrl_i(ctrl),
     .utmi_req_o (req),
-    .utmi_rsp_i (rsp),
-    .tx_lost_i  (1'b0)
+    .utmi_rsp_i (rsp)
   );
 
   always_comb begin
