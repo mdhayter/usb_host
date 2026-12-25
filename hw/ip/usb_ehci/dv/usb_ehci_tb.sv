@@ -759,6 +759,7 @@ module usb_ehci_tb;
     out_rate = mbytes_per_s(3 * BulkBytes, out_time);
     in_rate  = mbytes_per_s(3 * BulkBytes, in_time);
     $display("bulk OUT %.1f Mbyte/s, bulk IN %.1f Mbyte/s", out_rate, in_rate);
+    check(out_rate > 34.0 && in_rate > 30.0, "the payload moves beside the transactions");
     check(out_rate > 15.0 && in_rate > 15.0, "the rate of bulk data");
     dev_nak = 1'b1;
     bulk(3, 1'b1, out_time, in_time);

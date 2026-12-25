@@ -265,7 +265,7 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
 
 ### The asynchronous engine
 
-`usb_ehci_async` does one thing after another: it reads a queue head, loads the next qTD if the last one is complete, fetches an OUT's payload, runs one transaction, stores an IN's payload, writes back the overlay, and follows the pointer to the next queue head.
+`usb_ehci_async` works on one queue head at a time: it reads the queue head, loads the next qTD if the last one is complete, runs one transaction, writes back the overlay, and follows the pointer to the next queue head.
 
 - **One transaction for each queue head in each pass,** as EHCI section 4.10.3.2 asks of a controller without park mode.
 - **Memory changes only after a transaction.**
@@ -281,8 +281,13 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
 - **NAKs (section 4.9):** each NAK counts down `NakCnt`, and at 0 the queue head is passed over until the counters are loaded from `RL` again, in the first full pass after a microframe or a sleep.
   They also start from `RL` again whenever the transfer goes on, which EHCI recommends only for a NYET.
 - **PING (section 4.11):** after a NAK, a NYET or an error for an OUT, the engine asks with a PING, for which it fetches no payload, before it sends the next one.
-- **The wire and memory take turns:** nothing overlaps yet, so bulk throughput depends on the memory's latency and stays well below what high speed allows: about 25 Mbyte/s in `dv/usb_ehci_tb.sv`, where a 50 MHz TL-UL memory answers after 5 to 10 cycles.
-  Fetching the next payload while a transaction is on the wire is a later improvement; the packet buffer has the slots for it.
+- **Payload moves beside the transactions.**
+  An IN's packet goes to memory while the engine writes back the overlay and runs the next transaction, and while an OUT's packet is on the wire the engine fetches the next one of its qTD.
+  - A qTD is written back as complete, or halted, only after all its data is in memory, and a doorbell is answered only then too.
+  - A packet fetched ahead is dropped when its qTD ends, when a doorbell is answered and when the schedule stops, because software may change the data after that.
+  - Descriptors go before payload on the DMA port, burst by burst (`usb_ehci_dma_arb`).
+- **Throughput:** `dv/usb_ehci_tb.sv` measures about 37 Mbyte/s for bulk OUT and 32 Mbyte/s for bulk IN, with three queue heads in the list and a 50 MHz TL-UL memory that answers after 5 to 10 cycles.
+  High speed allows about 53 Mbyte/s; what is left is mostly the reads of the queue heads between two transactions, which nothing overlaps.
 
 ### Caching
 
@@ -329,7 +334,7 @@ One RAM port is in `clk_usb_i`, for the wire; the other is in `clk_i`, for DMA.
 
 - **Slots:** `NumSlots` slots of 1024 bytes each, enough for any packet the controller sends or receives (64 bytes for control, 512 for high-speed bulk, up to 1024 for high-speed interrupt and isochronous).
   The default is 4 slots, 4 KiB: one RAMB36 on the Genesys 2.
-  `NumSlots` may be 2 to 8: 2 gives no overlap between the wire and DMA (about half the bulk throughput), 8 gives deeper prefetch at twice the RAM.
+  `NumSlots` may be 2 to 8: the asynchronous schedule never holds more than 3: the one of the transaction, one on its way to memory, and one fetched ahead.
 - **A shared pool:** any slot serves either direction, taken from a free list when the schedule engine queues a transaction and returned when its data has gone to memory (IN) or on the wire (OUT).
   A disk read can then use all the slots for IN data, and a write all of them for OUT, where a fixed split would leave half of them idle.
 - **Double buffering:** with two or more slots in use in one direction, one packet is on the wire while the next moves between the buffer and memory.

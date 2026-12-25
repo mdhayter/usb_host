@@ -63,6 +63,7 @@ module usb_ehci_sched
   logic [3:0]   desc_rword_idx, desc_wword_idx;
   logic [31:0]  desc_rword, desc_wword;
   logic         move_valid, move_to_mem, move_done, move_err;
+  logic [2:0]   move_slot;
   logic [31:12] move_page, move_next_page;
   logic [11:0]  move_offset;
   logic [10:0]  move_len;
@@ -94,6 +95,7 @@ module usb_ehci_sched
     .desc_wword_o    (desc_wword),
     .move_valid_o    (move_valid),
     .move_to_mem_o   (move_to_mem),
+    .move_slot_o     (move_slot),
     .move_page_o     (move_page),
     .move_next_page_o(move_next_page),
     .move_offset_o   (move_offset),
@@ -104,7 +106,7 @@ module usb_ehci_sched
     .slot_i,
     .slot_take_o,
     .slot_free_o,
-    .slot_o          (slot_free_idx_o),
+    .slot_free_idx_o,
     .xreq_valid_o,
     .xreq_ready_i,
     .xreq_o,
@@ -113,12 +115,11 @@ module usb_ehci_sched
     .xrsp_i
   );
 
-  // One of these two is at work at a time, so the DMA back-end's answers are for that one.
-  logic        desc_dma_valid, desc_dma_wvalid, move_dma_valid, move_dma_wvalid;
-  dma_req_t    desc_dma_req, move_dma_req;
-  logic [31:0] desc_dma_wdata, move_dma_wdata;
-  logic [3:0]  move_dma_wstrb;
-  logic        dma_req_ready;
+  // Both may be at work at once: 0 is the descriptors, 1 the payload.
+  logic [1:0]       dma_valid, dma_ready, dma_wvalid, dma_wready, dma_rsp_valid;
+  dma_req_t [1:0]   dma_req;
+  logic [1:0][31:0] dma_wdata;
+  logic [3:0]       move_wstrb;
 
   usb_ehci_desc u_desc (
     .clk_i,
@@ -132,13 +133,13 @@ module usb_ehci_sched
     .rword_o        (desc_rword),
     .wword_idx_o    (desc_wword_idx),
     .wword_i        (desc_wword),
-    .dma_req_valid_o(desc_dma_valid),
-    .dma_req_ready_i(dma_req_ready),
-    .dma_req_o      (desc_dma_req),
-    .dma_wvalid_o   (desc_dma_wvalid),
-    .dma_wready_i,
-    .dma_wdata_o    (desc_dma_wdata),
-    .dma_rsp_valid_i,
+    .dma_req_valid_o(dma_valid[0]),
+    .dma_req_ready_i(dma_ready[0]),
+    .dma_req_o      (dma_req[0]),
+    .dma_wvalid_o   (dma_wvalid[0]),
+    .dma_wready_i   (dma_wready[0]),
+    .dma_wdata_o    (dma_wdata[0]),
+    .dma_rsp_valid_i(dma_rsp_valid[0]),
     .dma_rsp_i
   );
 
@@ -147,7 +148,7 @@ module usb_ehci_sched
     .rst_ni,
     .req_valid_i    (move_valid),
     .to_mem_i       (move_to_mem),
-    .slot_i         (slot_free_idx_o),
+    .slot_i         (move_slot),
     .page_i         (move_page),
     .next_page_i    (move_next_page),
     .offset_i       (move_offset),
@@ -158,22 +159,38 @@ module usb_ehci_sched
     .buf_addr_o,
     .buf_wdata_o,
     .buf_rdata_i,
-    .dma_req_valid_o(move_dma_valid),
-    .dma_req_ready_i(dma_req_ready),
-    .dma_req_o      (move_dma_req),
-    .dma_wvalid_o   (move_dma_wvalid),
-    .dma_wready_i,
-    .dma_wdata_o    (move_dma_wdata),
-    .dma_wstrb_o    (move_dma_wstrb),
-    .dma_rsp_valid_i,
+    .dma_req_valid_o(dma_valid[1]),
+    .dma_req_ready_i(dma_ready[1]),
+    .dma_req_o      (dma_req[1]),
+    .dma_wvalid_o   (dma_wvalid[1]),
+    .dma_wready_i   (dma_wready[1]),
+    .dma_wdata_o    (dma_wdata[1]),
+    .dma_wstrb_o    (move_wstrb),
+    .dma_rsp_valid_i(dma_rsp_valid[1]),
     .dma_rsp_i
   );
 
-  assign dma_req_ready   = dma_req_ready_i && !dma_stop_i;
-  assign dma_req_valid_o = (desc_dma_valid || move_dma_valid) && !dma_stop_i;
-  assign dma_req_o       = desc_valid ? desc_dma_req : move_dma_req;
-  assign dma_wvalid_o    = desc_dma_wvalid || move_dma_wvalid;
-  assign dma_wdata_o     = desc_valid ? desc_dma_wdata : move_dma_wdata;
-  assign dma_wstrb_o     = desc_valid ? '1 : move_dma_wstrb;
+  usb_ehci_dma_arb u_arb (
+    .clk_i,
+    .rst_ni,
+    .req_valid_i(dma_valid),
+    .req_ready_o(dma_ready),
+    .req_i      (dma_req),
+    .wvalid_i   (dma_wvalid),
+    .wready_o   (dma_wready),
+    .wdata_i    (dma_wdata),
+    .wstrb_i    ({move_wstrb, 4'b1111}),
+    .rsp_valid_o(dma_rsp_valid),
+    .stop_i     (dma_stop_i),
+    .req_valid_o(dma_req_valid_o),
+    .req_ready_i(dma_req_ready_i),
+    .req_o      (dma_req_o),
+    .wvalid_o   (dma_wvalid_o),
+    .wready_i   (dma_wready_i),
+    .wdata_o    (dma_wdata_o),
+    .wstrb_o    (dma_wstrb_o),
+    .rsp_valid_i(dma_rsp_valid_i),
+    .rsp_last_i (dma_rsp_i.last)
+  );
 
 endmodule

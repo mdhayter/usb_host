@@ -7,6 +7,11 @@
 // what has changed, before it follows the pointer to the next head. So it has only one queue head
 // at a time, and changes nothing in memory for a transaction that was not run.
 //
+// The payload moves beside that. A packet received is stored while the engine goes on, but a qTD
+// is written back as complete only after its data. While a packet is sent, the next one of its qTD
+// is fetched already. That one is used when the queue head comes to it, and dropped when its qTD or
+// the schedule ends, or when a doorbell is answered.
+//
 // After a pass over the whole list without a transaction it sleeps, for SleepCycles or until the
 // next microframe.
 //
@@ -51,6 +56,7 @@ module usb_ehci_async
   // Payload: see usb_ehci_mover
   output logic               move_valid_o,
   output logic               move_to_mem_o,
+  output logic [2:0]         move_slot_o,
   output logic [31:12]       move_page_o,
   output logic [31:12]       move_next_page_o,
   output logic [11:0]        move_offset_o,
@@ -63,7 +69,7 @@ module usb_ehci_async
   input  logic [2:0]         slot_i,
   output logic               slot_take_o,
   output logic               slot_free_o,
-  output logic [2:0]         slot_o,          // the one in use
+  output logic [2:0]         slot_free_idx_o,
 
   // Transactions
   output logic               xreq_valid_o,
@@ -101,19 +107,20 @@ module usb_ehci_async
     NakWaitStart   // not before the next start event
   } nak_state_e;
 
-  typedef enum logic [3:0] {
+  typedef enum logic [4:0] {
     StOff,
     StSleep,
     StReadQh,
     StCheckQh,   // is there something to do for it?
     StReadQtd,
     StStart,     // get a slot of the packet buffer
-    StFill,      // OUT: payload to the slot
+    StFill,      // OUT: have the payload fetched
+    StFilled,    // OUT: wait for it
     StSend,
     StWait,
     StRetry,     // it didn't fit before the SOF
     StResult,
-    StStore,     // IN: payload to memory
+    StStore,     // a qTD ends: wait for its payload to be in memory
     StWriteQh,
     StWriteQtd,
     StNext,
@@ -129,6 +136,7 @@ module usb_ehci_async
   logic              usberrint_q, usberrint_d;
   logic              slot_used_q, slot_used_d;
   logic [2:0]        slot_q, slot_d;
+  logic [7:0]        release_q, release_d;    // slots to give back, one in each cycle
   logic              reclamation_q, reclamation_d;
   nak_state_e        nak_state_q, nak_state_d;
   logic              doorbell_q, doorbell_d;  // it was there before this queue head was read
@@ -165,6 +173,7 @@ module usb_ehci_async
   logic [11:0] offset_next;
   logic [3:0]  nak_cnt_next;
   logic        ping, moved, retired, usbint, usberrint;
+  logic        store;  // an IN's payload goes to memory
 
   usb_ehci_qtd u_qtd (
     .token_i     (token),
@@ -184,17 +193,57 @@ module usb_ehci_async
     .usberrint_o (usberrint)
   );
 
+  assign store = moved && token.pid == QtdPidIn && rsp_q.len != '0;
+
   // There are five pages. More would be an error of software's; then the last one is used.
   function automatic logic [31:12] page_ptr(logic [11:0][31:0] qh, logic [3:0] index);
     return qh[WordBuf + ((index > 4'd4) ? 4'd4 : index)][31:12];
   endfunction
 
-  assign move_valid_o     = (state_q == StFill) || (state_q == StStore);
-  assign move_to_mem_o    = (state_q == StStore);
-  assign move_page_o      = page_ptr(qh_q, 4'(token.c_page));
-  assign move_next_page_o = page_ptr(qh_q, 4'(token.c_page) + 4'd1);
-  assign move_offset_o    = qh_q[WordBuf][11:0];
-  assign move_len_o       = move_to_mem_o ? rsp_q.len : len;
+  // What the mover does, until its answer
+  typedef struct packed {
+    logic         to_mem;     // an IN's, whose slot is free after it
+    logic [2:0]   slot;
+    logic [31:12] page;
+    logic [31:12] next_page;
+    logic [11:0]  offset;
+    logic [10:0]  len;
+  } move_t;
+  move_t       move_q, move_d;
+  logic        moving_q, moving_d;
+  logic        failed_q, failed_d;  // an access of its failed, which stops the controller
+
+  // The packet after this one, if this one is an OUT that goes well
+  logic [14:0] ahead_total;
+  logic [10:0] ahead_len;
+  logic [12:0] ahead_offset;
+  logic [3:0]  ahead_page;
+  assign ahead_total  = token.total - 15'(len);
+  assign ahead_len    = (ahead_total < 15'(max_packet)) ? ahead_total[10:0] : max_packet;
+  assign ahead_offset = 13'(qh_q[WordBuf][11:0]) + 13'(len);
+  assign ahead_page   = 4'(token.c_page) + 4'(ahead_offset[12]);
+
+  // A packet that was fetched ahead, or is being fetched: its qTD, and where it is in that
+  typedef struct packed {
+    logic [31:5] qtd;
+    logic [2:0]  page;
+    logic [11:0] offset;
+  } place_t;
+  logic        ahead_valid_q, ahead_valid_d;
+  logic        ahead_drop;     // give it back unused; only while nothing moves
+  logic [2:0]  ahead_slot_q, ahead_slot_d;
+  place_t      ahead_place_q, ahead_place_d;
+  logic        ahead_hit;
+  assign ahead_hit = ahead_valid_q && token.pid == QtdPidOut && !ping &&
+                     ahead_place_q == {qh_q[WordCurrent][31:5], token.c_page, qh_q[WordBuf][11:0]};
+
+  assign move_valid_o     = moving_q;
+  assign move_to_mem_o    = move_q.to_mem;
+  assign move_slot_o      = move_q.slot;
+  assign move_page_o      = move_q.page;
+  assign move_next_page_o = move_q.next_page;
+  assign move_offset_o    = move_q.offset;
+  assign move_len_o       = move_q.len;
 
   always_comb begin
     xreq_o       = '0;
@@ -254,7 +303,17 @@ module usb_ehci_async
 
   assign active_o  = (state_q != StOff);
   assign addr_o    = qh_q[WordLink][31:5];
-  assign slot_o    = slot_q;
+
+  // The lowest slot of those to give back
+  always_comb begin
+    slot_free_idx_o = '0;
+    for (int unsigned i = 8; i > 0; i--) begin
+      if (release_q[i-1]) begin
+        slot_free_idx_o = 3'(i - 1);
+      end
+    end
+  end
+  assign slot_free_o = |release_q;
   assign reclamation_o = reclamation_q;
 
   // EHCI 1.0 section 4.8.5
@@ -272,6 +331,14 @@ module usb_ehci_async
     usberrint_d     = usberrint_q;
     slot_used_d     = slot_used_q;
     slot_d          = slot_q;
+    release_d       = release_q & ~(8'(slot_free_o) << slot_free_idx_o);
+    moving_d        = moving_q && !move_done_i;
+    move_d          = move_q;
+    failed_d        = failed_q || (move_done_i && move_err_i);
+    ahead_valid_d   = ahead_valid_q;
+    ahead_slot_d    = ahead_slot_q;
+    ahead_drop      = 1'b0;
+    ahead_place_d   = ahead_place_q;
     rsp_d           = rsp_q;
     addr_we_o       = 1'b0;
     reclamation_d   = reclamation_q || start_event;
@@ -287,14 +354,19 @@ module usb_ehci_async
     usbint_o     = 1'b0;
     usberrint_o  = 1'b0;
     slot_take_o  = 1'b0;
-    slot_free_o  = 1'b0;
     xreq_valid_o = 1'b0;
     xrsp_ready_o = 1'b0;
+
+    if (move_done_i && move_q.to_mem) begin
+      release_d[move_q.slot] = 1'b1;
+    end
 
     unique case (state_q)
       StOff: begin
         async_advance_o = doorbell_i;
         doorbell_d      = 1'b0;
+        failed_d        = 1'b0;
+        ahead_drop      = ahead_valid_q;
         if (enable_i) begin
           state_d = StReadQh;
         end
@@ -305,7 +377,9 @@ module usb_ehci_async
         sleep_d    = sleep_q - SleepWidth'(1);
         doorbell_d = doorbell_i;
         if (!enable_i) begin
-          state_d = StOff;
+          // The schedule ends only when no payload is on its way.
+          state_d = moving_q ? StSleep : StOff;
+          sleep_d = sleep_q;
         end else if (start_event) begin
           state_d = StReadQh;
         end
@@ -324,36 +398,40 @@ module usb_ehci_async
         end
       end
 
+      // For the answer to a doorbell, first wait for what is still going to memory.
       StCheckQh: begin
-        if (head) begin
-          reclamation_d = start_event;
-          // The head stays in the list, so what follows it does too.
-          async_advance_o = doorbell_q;
-          unique case (nak_state_q)
-            NakWaitHead: nak_state_d = NakReload;
-            NakReload:   nak_state_d = NakWaitStart;
-            default: ;
-          endcase
-        end
-        if (nak_state_d == NakReload && nak_reload != '0) begin
-          nak_cnt = nak_reload;
-        end
-        qh_d[WordAlt][4:1] = nak_cnt;
-        reloaded_d         = (nak_cnt != qh_q[WordAlt][4:1]);
+        if (!(head && doorbell_q && moving_q)) begin
+          if (head) begin
+            reclamation_d = start_event;
+            // The head stays in the list, so what follows it does too.
+            async_advance_o = doorbell_q;
+            ahead_drop      = doorbell_q && ahead_valid_q;
+            unique case (nak_state_q)
+              NakWaitHead: nak_state_d = NakReload;
+              NakReload:   nak_state_d = NakWaitStart;
+              default: ;
+            endcase
+          end
+          if (nak_state_d == NakReload && nak_reload != '0) begin
+            nak_cnt = nak_reload;
+          end
+          qh_d[WordAlt][4:1] = nak_cnt;
+          reloaded_d         = (nak_cnt != qh_q[WordAlt][4:1]);
 
-        if (head && !reclamation_q && !start_event) begin
-          sleep_d    = SleepWidth'(SleepCycles);
-          doorbell_d = 1'b0;
-          state_d    = StSleep;
-        end else if (eps != SpeedHigh || token.halted) begin
-          state_d = StNext;
-        end else if (token.active) begin
-          state_d = (nak_reload != '0 && nak_cnt == '0) ? StNext : StStart;
-        end else if (next_end) begin
-          state_d = StNext;
-        end else begin
-          qh_d[WordCurrent] = {next_qtd, 5'd0};
-          state_d           = StReadQtd;
+          if (head && !reclamation_q && !start_event) begin
+            sleep_d    = SleepWidth'(SleepCycles);
+            doorbell_d = 1'b0;
+            state_d    = StSleep;
+          end else if (eps != SpeedHigh || token.halted) begin
+            state_d = StNext;
+          end else if (token.active) begin
+            state_d = (nak_reload != '0 && nak_cnt == '0) ? StNext : StStart;
+          end else if (next_end) begin
+            state_d = StNext;
+          end else begin
+            qh_d[WordCurrent] = {next_qtd, 5'd0};
+            state_d           = StReadQtd;
+          end
         end
       end
 
@@ -382,8 +460,16 @@ module usb_ehci_async
         end
       end
 
+      // There are two slots or more, and only a packet fetched ahead keeps one for long.
       StStart: begin
-        if (slot_valid_i) begin
+        if (!enable_i) begin
+          state_d = StNext;
+        end else if (ahead_hit) begin
+          ahead_valid_d = 1'b0;
+          slot_used_d   = 1'b1;
+          slot_d        = ahead_slot_q;
+          state_d       = StFilled;
+        end else if (slot_valid_i) begin
           slot_take_o = 1'b1;
           slot_used_d = 1'b1;
           slot_d      = slot_i;
@@ -392,8 +478,22 @@ module usb_ehci_async
       end
 
       StFill: begin
-        if (move_done_i) begin
-          state_d = move_err_i ? StError : StSend;
+        if (!moving_q) begin
+          moving_d = 1'b1;
+          move_d   = '{to_mem:    1'b0,
+                       slot:      slot_q,
+                       page:      page_ptr(qh_q, 4'(token.c_page)),
+                       next_page: page_ptr(qh_q, 4'(token.c_page) + 4'd1),
+                       offset:    qh_q[WordBuf][11:0],
+                       len:       len};
+          state_d  = StFilled;
+        end
+      end
+
+      // If the fetch has failed the schedule is off by now.
+      StFilled: begin
+        if (!moving_q) begin
+          state_d = enable_i ? StSend : StNext;
         end
       end
 
@@ -405,6 +505,22 @@ module usb_ehci_async
       end
 
       StWait: begin
+        if (token.pid == QtdPidOut && !ping && ahead_total != '0 && !ahead_valid_q && !moving_q &&
+            slot_valid_i && enable_i) begin
+          slot_take_o   = 1'b1;
+          ahead_valid_d = 1'b1;
+          ahead_slot_d  = slot_i;
+          ahead_place_d = '{qtd:    qh_q[WordCurrent][31:5],
+                            page:   ahead_page[2:0],
+                            offset: ahead_offset[11:0]};
+          moving_d      = 1'b1;
+          move_d        = '{to_mem:    1'b0,
+                            slot:      slot_i,
+                            page:      page_ptr(qh_q, ahead_page),
+                            next_page: page_ptr(qh_q, ahead_page + 4'd1),
+                            offset:    ahead_offset[11:0],
+                            len:       ahead_len};
+        end
         xrsp_ready_o = 1'b1;
         rsp_d        = xrsp_i;
         if (xrsp_valid_i) begin
@@ -420,30 +536,43 @@ module usb_ehci_async
         end
       end
 
+      // The payload of an IN waits for the mover.
       StResult: begin
-        retired_d   = retired;
-        usbint_d    = usbint;
-        usberrint_d = usberrint;
-        // Now it has run.
-        reclamation_d = 1'b1;
-        state_d       = (new_q || reloaded_q || token_next != token ||
-                         nak_cnt_next != qh_q[WordAlt][4:1]) ?
-                        StWriteQh : StNext;
-        // The payload is stored with the offset from before.
-        qh_d[WordAlt][4:1] = nak_cnt_next;
-        if (moved && token.pid == QtdPidIn && rsp_q.len != '0) begin
-          state_d = StStore;
-        end else begin
+        if (!(store && moving_q)) begin
+          retired_d   = retired;
+          usbint_d    = usbint;
+          usberrint_d = usberrint;
+          // Now it has run.
+          reclamation_d = 1'b1;
+          state_d       = (new_q || reloaded_q || token_next != token ||
+                           nak_cnt_next != qh_q[WordAlt][4:1]) ?
+                          StWriteQh : StNext;
+          qh_d[WordAlt][4:1]  = nak_cnt_next;
           qh_d[WordToken]     = token_next;
           qh_d[WordBuf][11:0] = offset_next;
+          if (store) begin
+            moving_d    = 1'b1;
+            move_d      = '{to_mem:    1'b1,
+                            slot:      slot_q,
+                            page:      page_ptr(qh_q, 4'(token.c_page)),
+                            next_page: page_ptr(qh_q, 4'(token.c_page) + 4'd1),
+                            offset:    qh_q[WordBuf][11:0],
+                            len:       rsp_q.len};
+            slot_used_d = 1'b0;
+            state_d     = StWriteQh;
+          end
+          // Also the data of the packet before must be there first.
+          if (retired) begin
+            state_d = StStore;
+          end
         end
       end
 
       StStore: begin
-        if (move_done_i) begin
-          qh_d[WordToken]     = token_next;
-          qh_d[WordBuf][11:0] = offset_next;
-          state_d             = move_err_i ? StError : StWriteQh;
+        if (!moving_q) begin
+          // Software may use the qTD again, for something else.
+          ahead_drop = ahead_valid_q && ahead_place_q.qtd == qh_q[WordCurrent][31:5];
+          state_d    = failed_q ? StError : StWriteQh;
         end
       end
 
@@ -459,27 +588,35 @@ module usb_ehci_async
         end
       end
 
+      // As in StSleep, it waits for the payload if the schedule ends.
       StNext: begin
-        slot_free_o = slot_used_q;
-        slot_used_d = 1'b0;
-        addr_we_o   = 1'b1;
-        usbint_o    = usbint_q;
-        usberrint_o = usberrint_q;
-        doorbell_d  = doorbell_i;
-        state_d     = enable_i ? StReadQh : StOff;
+        if (enable_i || !moving_q) begin
+          release_d[slot_q] = release_d[slot_q] || slot_used_q;
+          slot_used_d       = 1'b0;
+          addr_we_o         = 1'b1;
+          usbint_o          = usbint_q;
+          usberrint_o       = usberrint_q;
+          doorbell_d        = doorbell_i;
+          state_d           = enable_i ? StReadQh : StOff;
+        end
       end
 
       // Until USBCMD.RS has gone
       StError: begin
-        slot_free_o = slot_used_q;
-        slot_used_d = 1'b0;
-        if (!enable_i) begin
+        release_d[slot_q] = release_d[slot_q] || slot_used_q;
+        slot_used_d       = 1'b0;
+        if (!enable_i && !moving_q) begin
           state_d = StOff;
         end
       end
 
       default: state_d = StError;
     endcase
+
+    if (ahead_drop) begin
+      ahead_valid_d           = 1'b0;
+      release_d[ahead_slot_q] = 1'b1;
+    end
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -493,6 +630,13 @@ module usb_ehci_async
       usberrint_q   <= 1'b0;
       slot_used_q   <= 1'b0;
       slot_q        <= '0;
+      release_q     <= '0;
+      moving_q      <= 1'b0;
+      move_q        <= '0;
+      failed_q      <= 1'b0;
+      ahead_valid_q <= 1'b0;
+      ahead_slot_q  <= '0;
+      ahead_place_q <= '0;
       reclamation_q <= 1'b0;
       nak_state_q   <= NakWaitHead;
       doorbell_q    <= 1'b0;
@@ -508,6 +652,13 @@ module usb_ehci_async
       usberrint_q   <= usberrint_d;
       slot_used_q   <= slot_used_d;
       slot_q        <= slot_d;
+      release_q     <= release_d;
+      moving_q      <= moving_d;
+      move_q        <= move_d;
+      failed_q      <= failed_d;
+      ahead_valid_q <= ahead_valid_d;
+      ahead_slot_q  <= ahead_slot_d;
+      ahead_place_q <= ahead_place_d;
       reclamation_q <= reclamation_d;
       nak_state_q   <= nak_state_d;
       doorbell_q    <= doorbell_d;

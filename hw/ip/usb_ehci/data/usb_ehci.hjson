@@ -63,7 +63,7 @@
     { name:    "NumSlots",
       desc:    '''
                Number of 1024-byte packet buffer slots, 2 to 8, in one dual-clock RAM shared by the ports and by both directions.
-               2 gives no overlap between the wire and DMA; 4 (one RAMB36 on a 7-series FPGA) lets one packet move to or from memory while the next is on the wire.
+               The asynchronous schedule never holds more than 3; 4 are one RAMB36 on a 7-series FPGA.
                ''',
       type:    "int",
       default: "4",
