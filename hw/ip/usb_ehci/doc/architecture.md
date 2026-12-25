@@ -93,8 +93,10 @@ There are two clocks, and each port's PHY has its own clock.
 **Port clocks.**
 Each port's PHY drives its own 60 MHz clock, and the ports' UTMI+ interfaces are each in their own PHY's clock.
 In this version `clk_usb_i` is the first port's PHY clock (port 1, index 0), and the controller's USB side (transaction engine, frame timer, packet buffer's USB port) runs on it.
-A second port's UTMI+ interface crosses from its own PHY clock to `clk_usb_i` through a small asynchronous FIFO in each direction at the port's boundary.
+A second port's UTMI+ interface crosses from its own PHY clock to `clk_usb_i` through a small asynchronous FIFO in each direction at the port's boundary (`usb_ehci_utmi_cdc`).
+Each FIFO has the bytes and the changes of the other signals, so that they stay in order: the end of a resume, for example, is a byte and then a change of `OpMode`.
 The two clocks are both 60 MHz within the PHYs' tolerance, so a few entries absorb the drift over a maximum-size packet, and UTMI+'s `TxReady` handshake paces transmit.
+A packet starts at the PHY when its first bytes have arrived, and the crossing keeps the gap between two packets, as the last bytes of the first one may still be on their way when the link has sent it.
 The second port's clock input is added with the second port.
 While the first port's PHY clock is stopped (in reset, suspended or unpowered), no port can run; a later version could take `clk_usb_i` from a local 60 MHz source instead.
 

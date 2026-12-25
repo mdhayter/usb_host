@@ -45,6 +45,7 @@ filesets:
       - rtl/usb_ehci_tt_periodic.sv
       - rtl/usb_ehci_ulpi.sv
       - rtl/usb_ehci_usb.sv
+      - rtl/usb_ehci_utmi_cdc.sv
       - rtl/usb_ehci_walk.sv
       - rtl/usb_ehci_xact.sv
     file_type: systemVerilogSource
