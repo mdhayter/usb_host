@@ -1,0 +1,36 @@
+CAPI=2:
+# Copyright Mark Hayter.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+name: "lowrisc:dv:usb_ehci_port_tb"
+description: "Test of a whole port of usb_ehci, down to the ULPI bus (run.sh)"
+filesets:
+  files_dv:
+    depend:
+      - lowrisc:dv:usb_ehci_ulpi_phy
+      - lowrisc:dv:usb_ehci_utmi_device
+      - lowrisc:ip:usb_ehci
+      - lowrisc:ip:usb_ehci_pkg
+    files:
+      - usb_ehci_port_tb.sv
+    file_type: systemVerilogSource
+
+  files_verilator_waiver:
+    depend:
+      - lowrisc:lint:common
+      - lowrisc:lint:comportable
+
+targets:
+  default: &default_target
+    filesets:
+      - tool_verilator ? (files_verilator_waiver)
+      - files_dv
+    toplevel: usb_ehci_port_tb
+
+  # run.sh and lint.sh use this target's file list.
+  sim:
+    <<: *default_target
+    default_tool: verilator
+    tools:
+      verilator:
+        mode: lint-only

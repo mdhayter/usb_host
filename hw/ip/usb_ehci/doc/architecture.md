@@ -4,7 +4,8 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is at the planning stage: the RTL is the imported link layer described in [the starting point](#starting-point-the-imported-link-layer) and the files rewritten from it so far, in `rtl/`.
+The block is not complete: `rtl/` has the link layer for one port, from the transaction engine to the ULPI adapter, and nothing above it yet.
+Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
 ## Goals
@@ -658,6 +659,7 @@ Whether Pavona keeps it is for upstream to decide when `usb_ehci` is offered: ke
 - **Verilator unit tests:** as `usb_ohci` has, for quick checks of the register interface, DMA and the interrupt on each configuration.
   Those of the link layer (step 3) use one model of a UTMI+ PHY with a high-, full- or low-speed device behind it, `dv/usb_ehci_utmi_device.sv`.
   `dv/usb_ehci_ulpi_phy.sv` puts a ULPI bus in front of it for the adapter.
+  `dv/usb_ehci_port_tb.sv` runs all of these modules together, down to the ULPI bus.
 - **FPGA:** Wren and Mocha on the Genesys 2, with high-speed flash drives, hubs, and full- and low-speed keyboards and drives, driven by TinyUSB tests (Wren) and Linux (Mocha).
 
 ## Build plan
