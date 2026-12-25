@@ -12,9 +12,9 @@
 #   the rewritten module in rtl/. Run only if there are wrappers.
 # Fetches the testbench at the imported commit, and LiteX, into build/. Needs git, Python with venv,
 # Icarus Verilog (iverilog and vvp in PATH), and a Pavona checkout for its assertion macros: PAVONA
-# names it (default: ../pavona, next to this repository). A failed assertion fails the run. The unit
-# tests can't check them, since Pavona's macros are empty in Verilator. Icarus Verilog has no
-# concurrent assertions, so those of the initial values are the ones checked.
+# names it (default: ../pavona, next to this repository). A failed assertion fails the run. Icarus
+# Verilog has no concurrent assertions, so those of the initial values are the ones checked;
+# run.sh checks all of them.
 set -euo pipefail
 
 die() {

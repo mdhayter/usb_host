@@ -159,6 +159,10 @@ module usb_ehci_reg_tb;
     .hw2reg,
     .intg_err_o(regs_intg_err)
   );
+`ifdef INC_ASSERT
+  // The write enable check wants its error to reach an alert, which is in usb_ehci and not here.
+  assign u_reg_top.u_prim_reg_we_check.u_prim_onehot_check.unused_assert_connected = 1'b1;
+`endif
 
   usb_ehci_tl_host u_regs_host (
     .clk_i (clk),

@@ -57,6 +57,7 @@ hw/ip/usb_ehci/dv/run.sh    # every unit test, or those named
 
 They need Pavona's Python environment in `.venv`, and the Verilator that its Bazel build makes, which any Verilator simulation in Pavona builds.
 `lint.sh` also needs `verible-verilog-lint`, from `PATH` or named by `VERIBLE_LINT`.
+`run.sh` turns on the assertions in the RTL, which Pavona leaves out in Verilator.
 A test is a `<name>_tb.core` with a `<name>_tb.sv` in `dv/` that prints `PASS <name>_tb`; the scripts find it by its name.
 The output goes to `build/`.
 

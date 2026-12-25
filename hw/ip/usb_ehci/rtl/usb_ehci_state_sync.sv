@@ -27,6 +27,8 @@ module usb_ehci_state_sync #(
 
   // Source
   logic                  busy_q, busy_d;
+  logic                  req_q, req_d;          // a cycle after the data, as prim_sync_reqack_data
+                                                // wants it
   logic [StateWidth-1:0] state_q, state_d;
   logic [EventWidth-1:0] event_q, event_d;      // in the transfer
   logic [EventWidth-1:0] waiting_q, waiting_d;  // for the next
@@ -34,6 +36,7 @@ module usb_ehci_state_sync #(
 
   always_comb begin
     busy_d    = busy_q && !ack;
+    req_d     = busy_q && !ack;
     state_d   = state_q;
     event_d   = event_q;
     waiting_d = waiting_q | event_i;
@@ -48,11 +51,13 @@ module usb_ehci_state_sync #(
   always_ff @(posedge clk_src_i or negedge rst_src_ni) begin
     if (!rst_src_ni) begin
       busy_q    <= 1'b0;
+      req_q     <= 1'b0;
       state_q   <= '0;
       event_q   <= '0;
       waiting_q <= '0;
     end else begin
       busy_q    <= busy_d;
+      req_q     <= req_d;
       state_q   <= state_d;
       event_q   <= event_d;
       waiting_q <= waiting_d;
@@ -73,7 +78,7 @@ module usb_ehci_state_sync #(
     .clk_dst_i,
     .rst_dst_ni,
     .req_chk_i(1'b1),
-    .src_req_i(busy_q),
+    .src_req_i(req_q),
     .src_ack_o(ack),
     .dst_req_o(arrived),
     .dst_ack_i(arrived),
