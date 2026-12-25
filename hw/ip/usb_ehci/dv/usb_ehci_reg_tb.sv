@@ -13,6 +13,8 @@ module usb_ehci_reg_tb;
   import usb_ehci_pkg::*;
   import usb_ehci_reg_pkg::*;
 
+  localparam int unsigned UframeCycles = 6000;  // of clk
+
   int unsigned errors = 0;
   logic clk, clk_usb;
   logic rst_n = 1'b0;
@@ -381,6 +383,21 @@ module usb_ehci_reg_tb;
     check(got == want, $sformatf("%s: 0x%x reads 0x%x, not 0x%x", what, offset, got, want));
   endtask
 
+  // Reads until the bits of mask have the value.
+  task automatic wait_reg(logic [12:0] offset, logic [31:0] mask, logic [31:0] value,
+                          int unsigned max_cycles, string what);
+    logic [31:0] got;
+    int unsigned cycles;
+    cycles = 0;
+    read_reg(offset, got);
+    while ((got & mask) != value && cycles < max_cycles) begin
+      repeat (10) @(negedge clk);
+      cycles = cycles + 10;
+      read_reg(offset, got);
+    end
+    check((got & mask) == value, $sformatf("%s: 0x%x reads 0x%x", what, offset, got));
+  endtask
+
   task automatic test_values();
     logic [31:0] data;
     foreach (RegInfo[i]) check_reg(RegInfo[i].offset, RegInfo[i].reset, "reset value");
@@ -403,6 +420,7 @@ module usb_ehci_reg_tb;
     // PHY_CTRL and the interrupt enables keep their values over HCRESET, the others don't.
     foreach (RegInfo[i]) write_reg(RegInfo[i].offset, safe(RegInfo[i].offset, '1));
     write_reg(USB_EHCI_USBCMD_OFFSET, 32'h2);
+    wait_reg(USB_EHCI_USBCMD_OFFSET, 32'h2, 32'h0, 100, "HCRESET");
     foreach (RegInfo[i]) begin
       check_reg(RegInfo[i].offset,
                 RegInfo[i].offset < USB_EHCI_HCCAPBASE_OFFSET ?
@@ -416,11 +434,33 @@ module usb_ehci_reg_tb;
     write_reg(USB_EHCI_FRINDEX_OFFSET, 32'h123);
     write_reg(USB_EHCI_USBCMD_OFFSET, 32'h8_0001);
     check_reg(USB_EHCI_USBCMD_OFFSET, 32'h8_0001, "RS");
-    check_reg(USB_EHCI_USBSTS_OFFSET, 32'h0, "not halted");
+    wait_reg(USB_EHCI_USBSTS_OFFSET, 32'h1000, 32'h0, 100, "running");
     write_reg(USB_EHCI_FRINDEX_OFFSET, 32'h456);
     check_reg(USB_EHCI_FRINDEX_OFFSET, 32'h123, "FRINDEX can't be written while running");
+    wait_reg(USB_EHCI_FRINDEX_OFFSET, 32'h3fff, 32'h125, 3 * UframeCycles, "FRINDEX counts");
     write_reg(USB_EHCI_USBCMD_OFFSET, 32'h8_0000);
-    check_reg(USB_EHCI_USBSTS_OFFSET, 32'h1000, "halted");
+    // It stops at the end of the microframe.
+    check_reg(USB_EHCI_USBSTS_OFFSET, 32'h0, "not halted yet");
+    wait_reg(USB_EHCI_USBSTS_OFFSET, 32'h1000, 32'h1000, 2 * UframeCycles, "halted");
+    check_reg(USB_EHCI_FRINDEX_OFFSET, 32'h126, "FRINDEX when halted");
+
+    // The end of the frame list
+    write_reg(USB_EHCI_FRINDEX_OFFSET, 32'h1ffe);
+    write_reg(USB_EHCI_USBCMD_OFFSET, 32'h8_0001);
+    wait_reg(USB_EHCI_FRINDEX_OFFSET, 32'h3fff, 32'h1fff, 2 * UframeCycles, "the last microframe");
+    check_reg(USB_EHCI_USBSTS_OFFSET, 32'h0, "no rollover yet");
+    wait_reg(USB_EHCI_FRINDEX_OFFSET, 32'h3fff, 32'h2000, 2 * UframeCycles, "the first microframe");
+    check_reg(USB_EHCI_USBSTS_OFFSET, 32'h8, "rollover");
+    write_reg(USB_EHCI_USBSTS_OFFSET, 32'h8);
+
+    // HCRESET while running, and the timer starts from 0 again
+    write_reg(USB_EHCI_USBCMD_OFFSET, 32'h2);
+    check_reg(USB_EHCI_USBCMD_OFFSET, 32'h8_0002, "HCRESET takes some time");
+    wait_reg(USB_EHCI_USBCMD_OFFSET, '1, 32'h8_0000, 100, "HCRESET while running");
+    check_reg(USB_EHCI_USBSTS_OFFSET, 32'h1000, "halted by HCRESET");
+    check_reg(USB_EHCI_FRINDEX_OFFSET, 32'h0, "FRINDEX after HCRESET");
+    write_reg(USB_EHCI_USBCMD_OFFSET, 32'h8_0001);
+    wait_reg(USB_EHCI_FRINDEX_OFFSET, 32'h3fff, 32'h1, 2 * UframeCycles, "from 0");
   endtask
 
   task automatic test_interrupts();
@@ -449,14 +489,24 @@ module usb_ehci_reg_tb;
     rst_usb_n   = 1'b0;
     repeat (5) @(negedge clk);
     check_reg(USB_EHCI_STATUS_OFFSET, 32'h0, "the USB side in reset");
+    // The timer ran, and stands still without its clock.
+    check_reg(USB_EHCI_USBSTS_OFFSET, 32'h1000, "halted without the USB side");
     usb_clk_on = 1'b0;
     repeat (3) @(negedge clk);
     rst_usb_n = 1'b1;
     repeat (20) @(negedge clk);
     check_reg(USB_EHCI_STATUS_OFFSET, 32'h0, "no USB clock");
+    // HCRESET doesn't wait for that clock.
+    write_reg(USB_EHCI_USBCMD_OFFSET, 32'h2);
+    wait_reg(USB_EHCI_USBCMD_OFFSET, 32'h2, 32'h0, 100, "HCRESET without the USB clock");
+    write_reg(USB_EHCI_USBCMD_OFFSET, 32'h8_0001);
+    check_reg(USB_EHCI_USBSTS_OFFSET, 32'h1000, "RS without the USB clock");
     usb_clk_on = 1'b1;
     repeat (10) @(negedge clk);
     check_reg(USB_EHCI_STATUS_OFFSET, 32'h1, "the USB clock is back");
+    wait_reg(USB_EHCI_FRINDEX_OFFSET, 32'h3fff, 32'h1, 2 * UframeCycles, "the timer runs");
+    write_reg(USB_EHCI_USBCMD_OFFSET, 32'h2);
+    wait_reg(USB_EHCI_USBCMD_OFFSET, 32'h2, 32'h0, 100, "HCRESET at the end");
   endtask
 
   task automatic test_other_config();

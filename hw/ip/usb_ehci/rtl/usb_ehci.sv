@@ -84,6 +84,8 @@ module usb_ehci
     .rst_ni,
     .clk_usb_i,
     .rst_usb_ni,
+    .scan_rst_ni,
+    .scanmode_i,
     .tl_d_i,
     .tl_d_o,
     .dma_req_valid_o(dma_req_valid),
@@ -137,8 +139,8 @@ module usb_ehci
   assign companion_overcurrent_o = '0;
 
   logic unused_inputs;
-  assign unused_inputs = ^{scan_rst_ni, scanmode_i, companion_tx_d_i, companion_tx_se0_i,
-                           companion_tx_oe_i, companion_power_i};
+  assign unused_inputs = ^{companion_tx_d_i, companion_tx_se0_i, companion_tx_oe_i,
+                           companion_power_i};
 
   ////////////////
   // Assertions //

@@ -26,6 +26,9 @@ module usb_ehci_core
   input  logic                                      rst_ni,
   input  logic                                      clk_usb_i,  // may stop
   input  logic                                      rst_usb_ni,
+  // Scan
+  input  logic                                      scan_rst_ni,
+  input  prim_mubi_pkg::mubi4_t                     scanmode_i,
 
   // Registers
   input  tlul_pkg::tl_h2d_t                         tl_d_i,
@@ -80,7 +83,8 @@ module usb_ehci_core
     .intg_err_o(reg_intg_err)
   );
 
-  logic hc_reset, run, periodic_en, async_en, doorbell;
+  logic hc_reset, hc_reset_done, run, periodic_en, async_en, doorbell;
+  logic halted, uframe, rollover;
   logic ehci_irq;
 
   usb_ehci_regs #(
@@ -98,22 +102,22 @@ module usb_ehci_core
     .configflag_o      (hw2reg.configflag),
     .usbmode_o         (hw2reg.usbmode),
     .hc_reset_o        (hc_reset),
-    .hc_reset_done_i   (hc_reset),
+    .hc_reset_done_i   (hc_reset_done),
     .run_o             (run),
     .periodic_en_o     (periodic_en),
     .async_en_o        (async_en),
     .doorbell_o        (doorbell),
-    .halted_i          (!run),
+    .halted_i          (halted),
     .periodic_active_i (1'b0),
     .async_active_i    (1'b0),
     .reclamation_i     (1'b0),
     .async_addr_we_i   (1'b0),
     .async_addr_i      ('0),
-    .uframe_i          (1'b0),
+    .uframe_i          (uframe),
     .usbint_i          (1'b0),
     .usberrint_i       (1'b0),
     .port_change_i     (1'b0),
-    .rollover_i        (1'b0),
+    .rollover_i        (rollover),
     .async_advance_i   (1'b0),
     .dma_err_i,
     .dma_err_addr_i,
@@ -132,19 +136,159 @@ module usb_ehci_core
     hw2reg.hccparams.ist.d     = 4'(IsoLead);
   end
 
-  // A value to read back until the frame timer is there
-  logic [13:0] frindex_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      frindex_q <= '0;
-    end else if (hc_reset) begin
-      frindex_q <= '0;
-    end else if (reg2hw.frindex.qe && !run) begin
-      frindex_q <= reg2hw.frindex.q;
-    end
+  ////////////
+  // Resets //
+  ////////////
+
+  logic rst_bus_n, rst_usb_n, usb_active;
+  logic unused_dma_stop;
+
+  usb_ehci_reset u_reset (
+    .clk_i,
+    .rst_ni,
+    .clk_usb_i,
+    .rst_usb_ni,
+    .scan_rst_ni,
+    .scanmode_i,
+    .hc_reset_i     (hc_reset),
+    .hc_reset_done_o(hc_reset_done),
+    .usb_active_o   (usb_active),
+    .dma_stop_o     (unused_dma_stop),
+    .dma_idle_i,
+    .rst_bus_no     (rst_bus_n),
+    .rst_usb_no     (rst_usb_n)
+  );
+
+  ////////////////////////////////
+  // Packet buffer and USB side //
+  ////////////////////////////////
+
+  // There is no engine yet: nothing asks for transactions, and the port is off.
+  port_state_t port_state;
+  logic        conn_change, xreq_ready, xrsp_valid, slot_valid;
+  xact_rsp_t   xrsp;
+  logic [2:0]  slot;
+  logic [31:0] buf_rdata;
+  logic        unused_engine;
+  assign unused_engine = ^{port_state, conn_change, xreq_ready, xrsp_valid, xrsp, slot_valid, slot,
+                           buf_rdata};
+
+  logic        usb_xreq_valid, usb_xreq_ready, usb_xrsp_valid, usb_xrsp_ready;
+  xact_req_t   usb_xreq;
+  xact_rsp_t   usb_xrsp;
+  logic        usb_run, usb_halted, usb_frindex_we, usb_uframe;
+  logic [13:0] usb_frindex_w, usb_frindex;
+  port_ctrl_t  usb_port_ctrl;
+  port_state_t usb_port_state;
+  logic        usb_port_disable, usb_conn_change;
+  logic [12:0] usb_buf_raddr, usb_buf_waddr;
+  logic [7:0]  usb_buf_rdata, usb_buf_wdata;
+  logic        usb_buf_we;
+  utmi_req_t   utmi_req;
+
+  usb_ehci_cdc #(
+    .NumPorts(NumPorts)
+  ) u_cdc (
+    .clk_i,
+    .rst_ni            (rst_bus_n),
+    .usb_active_i      (usb_active),
+    .xreq_valid_i      (1'b0),
+    .xreq_ready_o      (xreq_ready),
+    .xreq_i            ('0),
+    .xrsp_valid_o      (xrsp_valid),
+    .xrsp_ready_i      (1'b1),
+    .xrsp_o            (xrsp),
+    .run_i             (run),
+    .halted_o          (halted),
+    .frindex_we_i      (reg2hw.frindex.qe),
+    .frindex_i         (reg2hw.frindex.q),
+    .frindex_o         (hw2reg.frindex.d),
+    .uframe_o          (uframe),
+    .rollover_o        (rollover),
+    .port_ctrl_i       ('0),
+    .port_disable_i    ('0),
+    .port_state_o      (port_state),
+    .conn_change_o     (conn_change),
+    .clk_usb_i,
+    .rst_usb_ni        (rst_usb_n),
+    .usb_xreq_valid_o  (usb_xreq_valid),
+    .usb_xreq_ready_i  (usb_xreq_ready),
+    .usb_xreq_o        (usb_xreq),
+    .usb_xrsp_valid_i  (usb_xrsp_valid),
+    .usb_xrsp_ready_o  (usb_xrsp_ready),
+    .usb_xrsp_i        (usb_xrsp),
+    .usb_run_o         (usb_run),
+    .usb_halted_i      (usb_halted),
+    .usb_frindex_we_o  (usb_frindex_we),
+    .usb_frindex_o     (usb_frindex_w),
+    .usb_frindex_i     (usb_frindex),
+    .usb_uframe_i      (usb_uframe),
+    .usb_port_ctrl_o   (usb_port_ctrl),
+    .usb_port_disable_o(usb_port_disable),
+    .usb_port_state_i  (usb_port_state),
+    .usb_conn_change_i (usb_conn_change)
+  );
+
+  usb_ehci_pktbuf #(
+    .NumSlots(NumSlots)
+  ) u_pktbuf (
+    .clk_i,
+    .rst_ni         (rst_bus_n),
+    .slot_valid_o   (slot_valid),
+    .slot_o         (slot),
+    .slot_take_i    (1'b0),
+    .slot_free_i    (1'b0),
+    .slot_free_idx_i('0),
+    .we_i           (1'b0),
+    .addr_i         ('0),
+    .wdata_i        ('0),
+    .wstrb_i        ('0),
+    .rdata_o        (buf_rdata),
+    .clk_usb_i,
+    .rst_usb_ni     (rst_usb_n),
+    .usb_raddr_i    (usb_buf_raddr),
+    .usb_rdata_o    (usb_buf_rdata),
+    .usb_we_i       (usb_buf_we),
+    .usb_waddr_i    (usb_buf_waddr),
+    .usb_wdata_i    (usb_buf_wdata)
+  );
+
+  usb_ehci_usb #(
+    .RootPortTt(RootPortTt)
+  ) u_usb (
+    .clk_i         (clk_usb_i),
+    .rst_ni        (rst_usb_n),
+    .req_valid_i   (usb_xreq_valid),
+    .req_ready_o   (usb_xreq_ready),
+    .req_i         (usb_xreq),
+    .rsp_valid_o   (usb_xrsp_valid),
+    .rsp_ready_i   (usb_xrsp_ready),
+    .rsp_o         (usb_xrsp),
+    .buf_raddr_o   (usb_buf_raddr),
+    .buf_rdata_i   (usb_buf_rdata),
+    .buf_we_o      (usb_buf_we),
+    .buf_waddr_o   (usb_buf_waddr),
+    .buf_wdata_o   (usb_buf_wdata),
+    .run_i         (usb_run),
+    .halted_o      (usb_halted),
+    .frindex_we_i  (usb_frindex_we),
+    .frindex_i     (usb_frindex_w),
+    .frindex_o     (usb_frindex),
+    .uframe_o      (usb_uframe),
+    .port_ctrl_i   (usb_port_ctrl),
+    .port_disable_i(usb_port_disable),
+    .port_state_o  (usb_port_state),
+    .conn_change_o (usb_conn_change),
+    .utmi_req_o    (utmi_req),
+    .utmi_rsp_i    (utmi_rsp_i[0])
+  );
+
+  always_comb begin
+    utmi_req_o              = '0;
+    utmi_req_o[0]           = utmi_req;
+    utmi_req_o[0].phy_reset = reg2hw.phy_ctrl.q[0];
   end
 
-  assign hw2reg.frindex.d  = frindex_q;
   assign hw2reg.portsc     = '0;
   assign hw2reg.phy_acc    = '0;
   assign hw2reg.phy_status = '0;
@@ -160,32 +304,20 @@ module usb_ehci_core
   assign dma_wstrb_o     = '0;
 
   logic unused_dma;
-  assign unused_dma = ^{dma_req_ready_i, dma_wready_i, dma_rsp_valid_i, dma_rsp_i, dma_idle_i};
+  assign unused_dma = ^{dma_req_ready_i, dma_wready_i, dma_rsp_valid_i, dma_rsp_i};
 
   ////////////
   // Status //
   ////////////
 
-  // Rises only when clk_usb_i runs, and falls at once with rst_usb_ni.
-  logic usb_active_usb, usb_active;
-
-  prim_flop_2sync #(
-    .Width(1)
-  ) u_usb_active_usb (
-    .clk_i (clk_usb_i),
-    .rst_ni(rst_usb_ni),
-    .d_i   (1'b1),
-    .q_o   (usb_active_usb)
-  );
-
   logic [NumPorts-1:0] overcurrent;
   prim_flop_2sync #(
-    .Width(1 + NumPorts)
-  ) u_status_sync (
+    .Width(NumPorts)
+  ) u_overcurrent_sync (
     .clk_i,
     .rst_ni,
-    .d_i   ({usb_active_usb, usb_overcurrent_i}),
-    .q_o   ({usb_active, overcurrent})
+    .d_i   (usb_overcurrent_i),
+    .q_o   (overcurrent)
   );
 
   always_comb begin
@@ -200,25 +332,6 @@ module usb_ehci_core
     hw2reg.build_config.root_port_tt.d = RootPortTt;
     hw2reg.build_config.num_slots.d    = 4'(NumSlots);
   end
-
-  ///////////
-  // Ports //
-  ///////////
-
-  for (genvar i = 0; i < NumPorts; i++) begin : gen_port_off
-    always_comb begin
-      utmi_req_o[i]             = '0;
-      utmi_req_o[i].xcvr_select = XcvrFull;
-      utmi_req_o[i].term_select = 1'b1;
-      utmi_req_o[i].dp_pulldown = 1'b1;
-      utmi_req_o[i].dm_pulldown = 1'b1;
-      utmi_req_o[i].suspend_n   = 1'b1;
-      utmi_req_o[i].phy_reset   = reg2hw.phy_ctrl.q[i];
-    end
-  end
-
-  logic unused_utmi_rsp;
-  assign unused_utmi_rsp = ^utmi_rsp_i;
 
   ////////////////
   // Interrupts //

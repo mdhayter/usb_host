@@ -108,9 +108,16 @@ The crossings are:
 | Transaction requests | `clk_i` to `clk_usb_i` | An asynchronous FIFO (`prim_fifo_async`) of request descriptors: kind, address, endpoint, length, toggle, split fields, buffer slot and the microframe it is for |
 | Transaction results | `clk_usb_i` to `clk_i` | An asynchronous FIFO of results: handshake or data PID, bytes received, error flags, split state |
 | Packet data | both | Dual-clock RAM (`prim_ram_2p_async_adv`): the bus side writes OUT data and reads IN data, the USB side the reverse |
-| Frame index | `clk_usb_i` to `clk_i` | `FRINDEX` counts in `clk_usb_i`; the bus side reads a copy carried across with a handshake (`prim_sync_reqack_data`) at each microframe; a write while halted goes the other way |
-| Port status and control | both | `PORTSC` writes go to port control as pulses (`prim_pulse_sync`); status and change bits come back synchronised, with the change bits set in `clk_i` from synchronised events |
-| Commands | `clk_i` to `clk_usb_i` | `USBCMD.RS` and the schedule enables as levels (`prim_flop_2sync`); `USBCMD.HCRESET` as a reset request to both domains |
+| Timer and port state | `clk_usb_i` to `clk_i` | One handshake (`usb_ehci_state_sync`, on `prim_sync_reqack_data`) whenever something changes: `FRINDEX`, whether the timer runs, each port's status, and the pulses for a new microframe and a connect change, so that what changed together arrives together |
+| Commands | `clk_i` to `clk_usb_i` | The same in the other direction: `USBCMD.RS`, a write of `FRINDEX` (before the timer starts), port power and port reset |
+| Resets | both | `usb_ehci_reset`, see below |
+
+**Resets.**
+`USBCMD.HCRESET` resets the bus side's engines and the whole USB side, always together, since the two share FIFOs and handshakes.
+`usb_ehci_reset` first lets a DMA burst that has begun finish, then holds both in reset for 16 cycles of `clk_i`, and releases the USB side 16 cycles before the bus side.
+It does the same when `rst_usb_ni` resets the USB side from outside, as when the PHY is lost, and then keeps the bus side in reset until `clk_usb_i` is back.
+`HCRESET` ends even if that clock stands still.
+Software sees the loss of the PHY as `HCHALTED` with `RS` still 1.
 
 Ratios: the bus side must move a high-speed packet's data within its microframe budget, so `clk_i` must be at least 30 MHz with a 32-bit TL-UL bus (twice the 60 Mbyte/s of high speed, to leave room for descriptors).
 The design does not depend on the ratio otherwise.
