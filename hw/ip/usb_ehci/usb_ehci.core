@@ -20,7 +20,6 @@ filesets:
       - rtl/usb_ehci_reg_top.sv
       - rtl/usb_ehci.sv
       - rtl/usb_ehci_axi.sv
-      - rtl/usb_ehci_async.sv
       - rtl/usb_ehci_cdc.sv
       - rtl/usb_ehci_core.sv
       - rtl/usb_ehci_desc.sv
@@ -43,6 +42,7 @@ filesets:
       - rtl/usb_ehci_tt.sv
       - rtl/usb_ehci_ulpi.sv
       - rtl/usb_ehci_usb.sv
+      - rtl/usb_ehci_walk.sv
       - rtl/usb_ehci_xact.sv
     file_type: systemVerilogSource
 

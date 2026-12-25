@@ -13,7 +13,11 @@ module usb_ehci_sched
   input  logic         clk_i,
   input  logic         rst_ni,
 
-  // See usb_ehci_async
+  // See usb_ehci_walk
+  input  logic         periodic_enable_i,
+  output logic         periodic_active_o,
+  input  logic [31:12] list_base_i,
+  input  logic [12:0]  frindex_i,
   input  logic         async_enable_i,
   output logic         async_active_o,
   output logic         reclamation_o,
@@ -70,11 +74,15 @@ module usb_ehci_sched
   logic [11:0]  move_offset;
   logic [10:0]  move_len;
 
-  usb_ehci_async #(
+  usb_ehci_walk #(
     .SleepCycles(AsyncSleepCycles)
-  ) u_async (
+  ) u_walk (
     .clk_i,
     .rst_ni,
+    .periodic_enable_i,
+    .periodic_active_o,
+    .list_base_i,
+    .frindex_i,
     .enable_i        (async_enable_i),
     .active_o        (async_active_o),
     .reclamation_o,

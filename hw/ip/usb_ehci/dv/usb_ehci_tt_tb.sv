@@ -197,6 +197,7 @@ module usb_ehci_tt_tb;
     e = 3'(first);
     check(r.kind == held[e].kind && r.addr == endps[e].addr && r.endp == endps[e].endp &&
           r.data1 == held[e].data1 && 32'(r.len) == held[e].len && !r.split.en && !r.iso &&
+          !r.periodic && r.uframe == '0 &&
           r.low_on_full == (endps[e].low && speed == SpeedFull), "the transaction on the port");
     held[e].state = RefRunning;
     low_on_full  += 32'(r.low_on_full);

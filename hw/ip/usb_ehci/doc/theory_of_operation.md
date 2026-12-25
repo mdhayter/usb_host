@@ -6,7 +6,7 @@
 
 The block has a bus side and a USB side.
 On the bus side, in `clk_i`, are the registers, the schedule engine that walks EHCI's data structures in memory, and the DMA engine that reads and writes memory through the TL-UL host port `dma` (or, in the AXI4 variant for systems such as Mocha, an AXI4 manager port).
-On the USB side, in `clk_usb_i` from the PHY, are the microframe scheduler, the transaction engine, the port control and the link to each port's UTMI+ PHY interface.
+On the USB side, in `clk_usb_i` from the PHY, are the root-port transaction translator, the transaction engine, the port control and the link to each port's UTMI+ PHY interface.
 Asynchronous FIFOs carry transaction requests and results between the two sides, and dual-clock packet buffers carry the data.
 The [architecture](architecture.md) describes each part and the reasons for this split.
 

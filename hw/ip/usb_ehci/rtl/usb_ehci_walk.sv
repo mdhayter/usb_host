@@ -2,18 +2,22 @@
 // Licensed under the Apache License, Version 2.0, see LICENSE for details.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Walks the asynchronous schedule (EHCI 1.0 sections 4.8 to 4.11). For each queue head it reads
-// the head, loads the next qTD if the last one is complete, runs one transaction, and writes back
-// what has changed, before it follows the pointer to the next head. So it has only one queue head
-// at a time, and changes nothing in memory for a transaction that was not run.
+// Walks the schedules (EHCI 1.0 sections 4.4 to 4.11). For each queue head it reads the head, loads
+// the next qTD if the last one is complete, runs one transaction, and writes back what has changed,
+// before it follows the pointer to the next head. So it has only one queue head at a time, and
+// changes nothing in memory for a transaction that was not run.
+//
+// When a microframe begins, the periodic schedule goes first, from the frame's entry in the frame
+// list. A queue head there runs in the microframes of its S-mask only. What was not reached before
+// the next microframe is left out. The rest of the time is for the asynchronous schedule.
 //
 // The payload moves beside that. A packet received is stored while the engine goes on, but a qTD
 // is written back as complete only after its data. While a packet is sent, the next one of its qTD
 // is fetched already. That one is used when the queue head comes to it, and dropped when its qTD or
 // the schedule ends, or when a doorbell is answered.
 //
-// After a pass over the whole list without a transaction it sleeps, for SleepCycles or until the
-// next microframe.
+// After a pass over the whole asynchronous list without a transaction it sleeps, for SleepCycles or
+// until the next microframe.
 //
 // The root port's translator answers at once, while its transaction takes 50 us or more. After a
 // pass in which it had nothing for any queue head the engine sleeps too, until it has a result.
@@ -25,7 +29,7 @@
 
 `include "prim_assert.sv"
 
-module usb_ehci_async
+module usb_ehci_walk
   import usb_ehci_pkg::*;
 #(
   parameter int unsigned SleepCycles = 500
@@ -33,8 +37,14 @@ module usb_ehci_async
   input  logic               clk_i,
   input  logic               rst_ni,
 
-  input  logic               enable_i,        // the schedule should run
-  output logic               active_o,        // it does, or hasn't stopped yet
+  // The periodic schedule: it should run, and it does, or hasn't stopped yet
+  input  logic               periodic_enable_i,
+  output logic               periodic_active_o,
+  input  logic [31:12]       list_base_i,     // PERIODICLISTBASE
+  input  logic [12:0]        frindex_i,       // new with uframe_i
+  // The asynchronous one
+  input  logic               enable_i,
+  output logic               active_o,
   output logic               reclamation_o,   // USBSTS.RECLAMATION
   // USBCMD.IAAD, and the answer: nothing is held of a queue head that has left the list before it
   input  logic               doorbell_i,
@@ -117,8 +127,11 @@ module usb_ehci_async
   } nak_state_e;
 
   typedef enum logic [4:0] {
-    StOff,
+    StOff,       // the asynchronous schedule is off
     StSleep,
+    StReadList,  // the periodic schedule: the entry in the frame list
+    StReadLink,  // the pointer of an element that isn't a queue head
+    StLink,      // where the pointer leads
     StReadQh,
     StCheckQh,   // is there something to do for it?
     StReadQtd,
@@ -127,7 +140,7 @@ module usb_ehci_async
     StFilled,    // OUT: wait for it
     StSend,
     StWait,
-    StRetry,     // it didn't fit before the SOF
+    StRetry,     // asynchronous: it didn't fit before the SOF
     StResult,
     StStore,     // a qTD ends: wait for its payload to be in memory
     StWriteQh,
@@ -136,7 +149,16 @@ module usb_ehci_async
     StError      // a DMA access failed, which stops the controller
   } state_e;
 
+  // Types of element, in the pointers of the periodic schedule. The others are iTD, siTD and FSTN.
+  localparam logic [1:0] TypeQh = 2'd1;
+
   state_e            state_q, state_d;
+  logic              due_q, due_d;            // periodic work of a new microframe
+  logic              per_q, per_d;            // in the periodic schedule
+  logic              per_on_q, per_on_d;
+  logic              async_on_q, async_on_d;
+  logic [12:0]       frindex_q, frindex_d;    // of the periodic walk
+  logic [31:0]       link_q, link_d;          // to the element of it that is read
   logic [11:0][31:0] qh_q, qh_d;
   logic              new_q, new_d;          // the overlay has a qTD that the one in memory hasn't
   logic              reloaded_q, reloaded_d;  // it has another NAK counter than the one in memory
@@ -151,6 +173,7 @@ module usb_ehci_async
   nak_state_e        nak_state_q, nak_state_d;
   logic              doorbell_q, doorbell_d;  // it was there before this queue head was read
   logic [SleepWidth-1:0] sleep_q, sleep_d;    // cycles left
+  logic              seen_q, seen_d;          // the head, if it is read again, has counted
   logic              blocked_q, blocked_d;    // the translator had nothing in this pass
   logic              result_q, result_d;      // but it has a result since the pass began
   xact_rsp_t         rsp_q, rsp_d;
@@ -158,24 +181,35 @@ module usb_ehci_async
   // The queue head's fields
   qtd_token_t  token;
   logic [10:0] max_packet;
-  logic        head;                // H: the head of the list
+  logic        head;                // H: the head of the asynchronous list
+  logic        first;               // and a new pass begins with it
   logic [3:0]  nak_reload;          // RL
   logic [3:0]  nak_cnt;             // loaded again if this is the time for it
   logic        dtc;                 // the toggle comes from the qTD, not from the queue head
   logic [1:0]  eps;                 // endpoint speed, as usb_speed_e
   logic        split;               // through a hub's translator
+  logic [31:5] qh_addr;
+  logic [7:0]  s_mask;
+  logic        runs;                // in this microframe
+  logic        enable;              // of the schedule that it is in
   logic        complete;            // and the next one is a complete-split
   logic        use_alt;
   logic [31:5] next_qtd;
   logic        next_end;            // T: there is no next qTD
   assign token      = qh_q[WordToken];
   assign max_packet = (qh_q[WordEp][26:16] > MaxPacketLimit) ? MaxPacketLimit : qh_q[WordEp][26:16];
-  assign head       = qh_q[WordEp][15];
-  assign nak_reload = qh_q[WordEp][31:28];
+  assign head       = qh_q[WordEp][15] && !per_q;
+  assign first      = head && !seen_q;
+  assign nak_reload = per_q ? '0 : qh_q[WordEp][31:28];
   assign dtc        = qh_q[WordEp][14];
   assign eps        = qh_q[WordEp][13:12];
   assign split      = (eps != SpeedHigh);
   assign complete   = split && token.split;
+  assign qh_addr    = per_q ? link_q[31:5] : addr_i;
+  assign s_mask     = qh_q[WordHub][7:0];
+  // Split transactions of the periodic schedule are still to come.
+  assign runs       = !per_q || (!split && s_mask[frindex_q[2:0]]);
+  assign enable     = per_q ? periodic_enable_i : enable_i;
   assign use_alt    = (token.total != '0) && !qh_q[WordAlt][0];
   assign next_qtd   = use_alt ? qh_q[WordAlt][31:5] : qh_q[WordNext][31:5];
   assign next_end   = !use_alt && qh_q[WordNext][0];
@@ -194,6 +228,7 @@ module usb_ehci_async
   usb_ehci_qtd u_qtd (
     .token_i     (token),
     .split_i     (split),
+    .interrupt_i (per_q),
     .offset_i    (qh_q[WordBuf][11:0]),
     .max_packet_i(max_packet),
     .nak_reload_i(nak_reload),
@@ -210,6 +245,16 @@ module usb_ehci_async
     .usbint_o    (usbint),
     .usberrint_o (usberrint)
   );
+
+  // A periodic queue head has one packet in a microframe. If it should have more, its driver sees a
+  // transaction error, and the queue goes on.
+  qtd_token_t token_new;
+  always_comb begin
+    token_new = token_next;
+    if (per_q && !split && moved && qh_q[WordHub][31]) begin
+      token_new.xact_err = 1'b1;
+    end
+  end
 
   assign store = moved && token.pid == QtdPidIn && rsp_q.len != '0;
 
@@ -253,7 +298,7 @@ module usb_ehci_async
   logic [2:0]  ahead_slot_q, ahead_slot_d;
   place_t      ahead_place_q, ahead_place_d;
   logic        ahead_hit;
-  assign ahead_hit = ahead_valid_q && token.pid == QtdPidOut && !ping && !split &&
+  assign ahead_hit = ahead_valid_q && !per_q && token.pid == QtdPidOut && !ping && !split &&
                      ahead_place_q == {qh_q[WordCurrent][31:5], token.c_page, qh_q[WordBuf][11:0]};
 
   assign move_valid_o     = moving_q;
@@ -265,7 +310,9 @@ module usb_ehci_async
   assign move_len_o       = move_q.len;
 
   always_comb begin
-    xreq_o       = '0;
+    xreq_o          = '0;
+    xreq_o.periodic = per_q;
+    xreq_o.uframe   = frindex_q[2:0];
     xreq_o.addr  = qh_q[WordEp][6:0];
     xreq_o.endp  = qh_q[WordEp][11:8];
     xreq_o.data1 = token.data1;
@@ -303,8 +350,10 @@ module usb_ehci_async
     desc_req_o   = '0;
     desc_wword_o = qh_q[write_first + desc_wword_idx_i];
     unique case (state_q)
+      StReadList: desc_req_o.addr = {list_base_i, frindex_q[12:3]};
+      StReadLink: desc_req_o.addr = {link_q[31:5], 3'd0};
       StReadQh: begin
-        desc_req_o.addr = {addr_i, 3'd0};
+        desc_req_o.addr = {qh_addr, 3'd0};
         desc_req_o.len  = QhWords - 4'd1;
       end
       StReadQtd: begin
@@ -314,7 +363,7 @@ module usb_ehci_async
       // What a transaction changes is in three words, from the NAK counter to the first pointer.
       StWriteQh: begin
         desc_req_o.we   = 1'b1;
-        desc_req_o.addr = {addr_i, 3'd0} + 30'(write_first);
+        desc_req_o.addr = {qh_addr, 3'd0} + 30'(write_first);
         desc_req_o.len  = new_q ? QhWords - 4'd1 - WordCurrent : WordBuf - WordAlt;
       end
       StWriteQtd: begin
@@ -330,8 +379,9 @@ module usb_ehci_async
   // Walk //
   //////////
 
-  assign active_o  = (state_q != StOff);
-  assign addr_o    = qh_q[WordLink][31:5];
+  assign active_o          = async_on_q;
+  assign periodic_active_o = per_on_q;
+  assign addr_o            = qh_q[WordLink][31:5];
 
   // The lowest slot of those to give back
   always_comb begin
@@ -346,18 +396,31 @@ module usb_ehci_async
   assign reclamation_o = reclamation_q;
 
   // EHCI 1.0 section 4.8.5
-  logic start_event;
-  assign start_event = (state_q == StOff && enable_i) ||
+  logic due, start, start_event;
+  assign due         = periodic_enable_i && (uframe_i || due_q);
+  assign start       = (state_q == StOff) && enable_i && !due && !moving_q;
+  assign start_event = start ||
                        (state_q == StSleep && (sleep_q == '0 || tt_result_i)) ||
-                       (state_q != StOff && uframe_i);
+                       (async_on_q && uframe_i);
 
   // It has no buffer, or no result.
   logic no_answer, pause;
   assign no_answer = split && (rsp_q.flags == '0) && (rsp_q.pid == (complete ? PidNyet : PidNak));
   assign pause     = root_tt_i && blocked_q && !result_q && !tt_result_i;
 
+  // What comes after an asynchronous queue head, or after the periodic list. The asynchronous
+  // schedule starts and ends in StOff.
+
+  state_e state_next;
+  assign state_next = due ? StReadList : (async_on_q && enable_i) ? StReadQh : StOff;
+
   always_comb begin
     state_d         = state_q;
+    per_d           = per_q;
+    per_on_d        = periodic_enable_i || (per_on_q && (per_q || moving_q));
+    async_on_d      = async_on_q;
+    frindex_d       = frindex_q;
+    link_d          = link_q;
     qh_d            = qh_q;
     new_d           = new_q;
     reloaded_d      = reloaded_q;
@@ -381,11 +444,12 @@ module usb_ehci_async
     nak_state_d     = nak_state_q;
     doorbell_d      = doorbell_q;
     sleep_d         = sleep_q;
+    seen_d          = seen_q;
     blocked_d       = blocked_q;
     result_d        = result_q || tt_result_i;
     async_advance_o = 1'b0;
     nak_cnt         = qh_q[WordAlt][4:1];
-    if (start_event && (nak_state_q == NakWaitStart || state_q == StOff)) begin
+    if (start_event && (nak_state_q == NakWaitStart || start)) begin
       nak_state_d = NakWaitHead;
     end
     usbint_o     = 1'b0;
@@ -400,13 +464,20 @@ module usb_ehci_async
 
     unique case (state_q)
       StOff: begin
-        async_advance_o = doorbell_i;
-        doorbell_d      = 1'b0;
-        failed_d        = 1'b0;
-        blocked_d       = 1'b0;
-        ahead_drop      = ahead_valid_q;
-        if (enable_i) begin
-          state_d = StReadQh;
+        doorbell_d = 1'b0;
+        if (due) begin
+          state_d = StReadList;
+        end else if (!moving_q) begin
+          // The schedule ends only when no payload is on its way.
+          async_on_d      = enable_i;
+          async_advance_o = doorbell_i;
+          failed_d        = 1'b0;
+          seen_d          = 1'b0;
+          blocked_d       = 1'b0;
+          ahead_drop      = ahead_valid_q;
+          if (enable_i) begin
+            state_d = StReadQh;
+          end
         end
       end
 
@@ -414,12 +485,36 @@ module usb_ehci_async
       StSleep: begin
         sleep_d    = sleep_q - SleepWidth'(1);
         doorbell_d = doorbell_i;
-        if (!enable_i) begin
-          // The schedule ends only when no payload is on its way.
-          state_d = moving_q ? StSleep : StOff;
-          sleep_d = sleep_q;
-        end else if (start_event) begin
-          state_d = StReadQh;
+        if (!enable_i || start_event) begin
+          state_d = state_next;
+        end
+      end
+
+      StReadList, StReadLink: begin
+        // The periodic schedule may take all the time. The asynchronous one can end here too.
+        if (!enable_i && !moving_q) begin
+          async_on_d      = 1'b0;
+          async_advance_o = doorbell_i;
+          seen_d          = 1'b0;
+          blocked_d       = 1'b0;
+          ahead_drop      = ahead_valid_q;
+        end
+        if (desc_rword_we_i) begin
+          link_d = desc_rword_i;
+        end
+        if (desc_done_i) begin
+          state_d = desc_err_i ? StError : StLink;
+        end
+      end
+
+      // With a list that never ends, the next microframe ends the walk.
+      StLink: begin
+        if (link_q[0] || due_q || !periodic_enable_i) begin
+          per_d      = 1'b0;
+          doorbell_d = doorbell_i;
+          state_d    = state_next;
+        end else begin
+          state_d = (link_q[2:1] == TypeQh) ? StReadQh : StReadLink;
         end
       end
 
@@ -437,23 +532,30 @@ module usb_ehci_async
         end
       end
 
-      // For the answer to a doorbell, first wait for what is still going to memory.
+      // For the answer to a doorbell, first wait for what is still going to memory. If a microframe
+      // has begun, an asynchronous queue head comes again after the periodic work.
       StCheckQh: begin
-        if (!(head && doorbell_q && moving_q)) begin
-          if (head) begin
+        if (due && !per_q) begin
+          again_d = 1'b1;
+          state_d = StNext;
+        end else if (!(head && doorbell_q && moving_q)) begin
+          seen_d = per_q ? seen_q : head;
+          if (first) begin
             blocked_d = 1'b1;
             result_d  = 1'b0;
             if (!pause) begin
               reclamation_d = start_event;
             end
-            // The head stays in the list, so what follows it does too.
-            async_advance_o = doorbell_q;
-            ahead_drop      = doorbell_q && ahead_valid_q;
             unique case (nak_state_q)
               NakWaitHead: nak_state_d = NakReload;
               NakReload:   nak_state_d = NakWaitStart;
               default: ;
             endcase
+          end
+          // The head stays in the list, so what follows it does too.
+          if (head) begin
+            async_advance_o = doorbell_q;
+            ahead_drop      = doorbell_q && ahead_valid_q;
           end
           if (nak_state_d == NakReload && nak_reload != '0) begin
             nak_cnt = nak_reload;
@@ -461,13 +563,14 @@ module usb_ehci_async
           qh_d[WordAlt][4:1] = nak_cnt;
           reloaded_d         = (nak_cnt != qh_q[WordAlt][4:1]);
 
-          if (head && ((!reclamation_q && !start_event) || pause)) begin
+          if (first && ((!reclamation_q && !start_event) || pause)) begin
+            seen_d      = 1'b0;
             blocked_d   = 1'b0;
             nak_state_d = NakWaitStart;
             sleep_d     = SleepWidth'(SleepCycles);
             doorbell_d  = 1'b0;
             state_d     = StSleep;
-          end else if (eps == 2'd3 || token.halted) begin
+          end else if (eps == 2'd3 || token.halted || !runs) begin
             state_d = StNext;
           end else if (token.active) begin
             state_d = (nak_reload != '0 && nak_cnt == '0) ? StNext : StStart;
@@ -507,9 +610,11 @@ module usb_ehci_async
         end
       end
 
-      // There are two slots or more, and only a packet fetched ahead keeps one for long.
+      // There are two slots or more, and only a packet fetched ahead keeps one for long. An
+      // asynchronous queue head comes again after periodic work.
       StStart: begin
-        if (!enable_i) begin
+        if (!enable || (due_q && !per_q)) begin
+          again_d = enable;
           state_d = StNext;
         end else if (ahead_hit) begin
           ahead_valid_d = 1'b0;
@@ -540,7 +645,7 @@ module usb_ehci_async
       // If the fetch has failed the schedule is off by now.
       StFilled: begin
         if (!moving_q) begin
-          state_d = enable_i ? StSend : StNext;
+          state_d = enable ? StSend : StNext;
         end
       end
 
@@ -552,8 +657,8 @@ module usb_ehci_async
       end
 
       StWait: begin
-        if (token.pid == QtdPidOut && !ping && !split && ahead_total != '0 && !ahead_valid_q &&
-            !moving_q && slot_valid_i && enable_i) begin
+        if (token.pid == QtdPidOut && !ping && !split && !per_q && ahead_total != '0 &&
+            !ahead_valid_q && !moving_q && slot_valid_i && enable_i) begin
           slot_take_o   = 1'b1;
           ahead_valid_d = 1'b1;
           ahead_slot_d  = slot_i;
@@ -571,12 +676,15 @@ module usb_ehci_async
         xrsp_ready_o = 1'b1;
         rsp_d        = xrsp_i;
         if (xrsp_valid_i) begin
-          state_d = xrsp_i.flags.not_attempted ? StRetry : StResult;
+          state_d = !xrsp_i.flags.not_attempted ? StResult : per_q ? StNext : StRetry;
         end
       end
 
       StRetry: begin
         if (!enable_i) begin
+          state_d = StNext;
+        end else if (due) begin
+          again_d = 1'b1;
           state_d = StNext;
         end else if (uframe_i) begin
           state_d = StSend;
@@ -591,13 +699,15 @@ module usb_ehci_async
           usbint_d    = usbint;
           usberrint_d = usberrint;
           // Now it has run.
-          reclamation_d = 1'b1;
-          blocked_d     = blocked_q && no_answer;
-          state_d       = (new_q || reloaded_q || again || token_next != token ||
+          if (!per_q) begin
+            reclamation_d = 1'b1;
+            blocked_d     = blocked_q && no_answer;
+          end
+          state_d       = (new_q || reloaded_q || again || token_new != token ||
                            nak_cnt_next != qh_q[WordAlt][4:1]) ?
                           StWriteQh : StNext;
           qh_d[WordAlt][4:1]  = nak_cnt_next;
-          qh_d[WordToken]     = token_next;
+          qh_d[WordToken]     = token_new;
           qh_d[WordBuf][11:0] = offset_next;
           if (store) begin
             moving_d    = 1'b1;
@@ -628,7 +738,8 @@ module usb_ehci_async
       StWriteQh: begin
         if (desc_done_i) begin
           state_d = desc_err_i ? StError : retired_q ? StWriteQtd :
-                    (again_q && enable_i) ? StSend : StNext;
+                    !(again_q && enable) ? StNext :
+                    !due ? StSend : StNext;
         end
       end
 
@@ -638,31 +749,39 @@ module usb_ehci_async
         end
       end
 
-      // As in StSleep, it waits for the payload if the schedule ends. A complete-split that is
-      // still to be sent again is the first when the schedule goes on.
+      // A complete-split that is still to be sent again is the first when the schedule goes on.
       StNext: begin
-        if (enable_i || !moving_q) begin
-          release_d[slot_q] = release_d[slot_q] || slot_used_q;
-          slot_used_d       = 1'b0;
-          addr_we_o         = !again_q;
-          usbint_o          = usbint_q;
-          usberrint_o       = usberrint_q;
-          doorbell_d        = doorbell_i;
-          state_d           = enable_i ? StReadQh : StOff;
-        end
+        release_d[slot_q] = release_d[slot_q] || slot_used_q;
+        slot_used_d       = 1'b0;
+        addr_we_o         = !again_q && !per_q;
+        usbint_o          = usbint_q;
+        usberrint_o       = usberrint_q;
+        doorbell_d        = doorbell_i;
+        link_d            = qh_q[WordLink];
+        seen_d            = seen_q && (again_q || per_q);
+        state_d           = per_q ? StLink : state_next;
       end
 
       // Until USBCMD.RS has gone
       StError: begin
         release_d[slot_q] = release_d[slot_q] || slot_used_q;
         slot_used_d       = 1'b0;
-        if (!enable_i && !moving_q) begin
+        if (!enable_i && !periodic_enable_i && !moving_q) begin
+          per_d   = 1'b0;
           state_d = StOff;
         end
       end
 
       default: state_d = StError;
     endcase
+
+    // Another microframe may begin before this one's first pointer is there.
+    due_d = due;
+    if (state_d == StReadList && state_q != StReadList) begin
+      due_d     = 1'b0;
+      per_d     = 1'b1;
+      frindex_d = frindex_i;
+    end
 
     if (ahead_drop) begin
       ahead_valid_d           = 1'b0;
@@ -673,6 +792,12 @@ module usb_ehci_async
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       state_q       <= StOff;
+      due_q         <= 1'b0;
+      per_q         <= 1'b0;
+      per_on_q      <= 1'b0;
+      async_on_q    <= 1'b0;
+      frindex_q     <= '0;
+      link_q        <= '0;
       qh_q          <= '0;
       new_q         <= 1'b0;
       reloaded_q    <= 1'b0;
@@ -693,11 +818,18 @@ module usb_ehci_async
       nak_state_q   <= NakWaitHead;
       doorbell_q    <= 1'b0;
       sleep_q       <= '0;
+      seen_q        <= 1'b0;
       blocked_q     <= 1'b0;
       result_q      <= 1'b0;
       rsp_q         <= '0;
     end else begin
       state_q       <= state_d;
+      due_q         <= due_d;
+      per_q         <= per_d;
+      per_on_q      <= per_on_d;
+      async_on_q    <= async_on_d;
+      frindex_q     <= frindex_d;
+      link_q        <= link_d;
       qh_q          <= qh_d;
       new_q         <= new_d;
       reloaded_q    <= reloaded_d;
@@ -718,6 +850,7 @@ module usb_ehci_async
       nak_state_q   <= nak_state_d;
       doorbell_q    <= doorbell_d;
       sleep_q       <= sleep_d;
+      seen_q        <= seen_d;
       blocked_q     <= blocked_d;
       result_q      <= result_d;
       rsp_q         <= rsp_d;

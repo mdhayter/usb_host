@@ -65,6 +65,7 @@ module usb_ehci_xact_tb;
     .enabled_i    (enabled),
     .speed_i      (port_speed),
     .time_left_i  (time_left),
+    .uframe_i     (frindex[2:0]),
     .low_on_full_o(low_on_full),
     .tx_valid_o   (src_valid[2]),
     .tx_data_o    (src_data[2]),
@@ -294,9 +295,10 @@ module usb_ehci_xact_tb;
     logic [18:0] split_bits;
     logic [15:0] crc;
     xact_req_t   r;
-    logic        start, complete;
+    logic        start, complete, unused_r;
     logic [10:0] bad_byte;
     r        = xreq;
+    unused_r = ^r;
     start    = r.split.en && !r.split.complete;
     complete = r.split.en && r.split.complete;
     if (r.split.en) begin
@@ -439,7 +441,7 @@ module usb_ehci_xact_tb;
   task automatic one_xact();
     answer_e     ans;
     logic [3:0]  pid;
-    logic        data, silent;
+    logic        data, silent, wrong_uframe;
     int unsigned len, delay, late, left, writes_before;
     xact_rsp_t   got;
     xact_flags_t want;
@@ -490,6 +492,13 @@ module usb_ehci_xact_tb;
       repeat ($urandom_range(200)) @(negedge clk);
     end
 
+    // A periodic one is for the microframe with its number, and no other. The next one may begin
+    // before the request is looked at.
+    xreq.periodic = 1'($urandom);
+    wrong_uframe  = xreq.periodic && ($urandom_range(5) == 0);
+    xreq.uframe   = frindex[2:0] + (wrong_uframe ? 3'($urandom_range(7, 2)) : 3'd0);
+    if (!xreq.periodic) xreq.uframe = 3'($urandom);
+
     writes_before = writes;
     write_max     = 0;
     left          = 32'(time_left);
@@ -508,8 +517,12 @@ module usb_ehci_xact_tb;
     if (got.flags.not_attempted) begin
       not_attempted++;
       want.not_attempted = 1'b1;
-      check(left < most_time() + 10, $sformatf("not attempted with %0d cycles left", left));
+      check(wrong_uframe || (xreq.periodic && xreq.uframe != frindex[2:0]) ||
+            left < most_time() + 10,
+            $sformatf("not attempted with %0d cycles left", left));
       check(got == {want, 4'h0, 11'd0}, "a result without anything else");
+    end else if (wrong_uframe) begin
+      check(1'b0, "sent in another microframe");
     end else if (silent) begin
       check(got == '0, "no answer expected");
     end else if (ans == AnsNone || ans == AnsLate) begin

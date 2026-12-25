@@ -226,6 +226,8 @@ package usb_ehci_pkg;
 
   // One transaction, to the transaction engine
   typedef struct packed {
+    logic        periodic;     // only for one microframe,
+    logic [2:0]  uframe;       // whose number in the frame this is
     xact_kind_e  kind;
     logic [6:0]  addr;
     logic [3:0]  endp;

@@ -113,7 +113,7 @@ How the TUSB1210 behaves in this setting is to be checked when the adapter is bu
 
 ### Transaction engine and link
 
-The translator runs its transactions through the same request and result interface that the microframe scheduler uses, so what is behind that interface can differ:
+The translator runs its transactions through the same request and result interface that the schedule engine uses, so what is behind that interface can differ:
 
 - **One port:** the controller's own transaction engine and link, at the port's speed.
   They are free: with a full- or low-speed device on the only port, there is no high-speed traffic.

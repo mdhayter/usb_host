@@ -72,6 +72,10 @@ module usb_ehci_async_tb;
   ) u_dut (
     .clk_i          (clk),
     .rst_ni         (rst_n),
+    .periodic_enable_i(1'b0),
+    .periodic_active_o(),
+    .list_base_i    ('0),
+    .frindex_i      ('0),
     .async_enable_i (enable && !stopped),
     .async_active_o (active),
     .reclamation_o  (reclamation),
@@ -875,7 +879,7 @@ module usb_ehci_async_tb;
     endcase
     check(r.kind == kind && r.data1 == t.data1 &&
           32'(r.len) == (t.pid == QtdPidIn ? max_packet : expect_len) &&
-          !r.iso && !r.low_on_full && r.split == split, "the request");
+          !r.iso && !r.low_on_full && !r.periodic && r.split == split, "the request");
     flags = '0;
     // Now and then it doesn't fit into the microframe, and the same request must come in the next.
     if (!only_good && $urandom_range(9) == 0) begin

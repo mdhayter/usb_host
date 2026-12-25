@@ -13,6 +13,7 @@ module usb_ehci_qtd
 (
   input  qtd_token_t  token_i,
   input  logic        split_i,       // through a hub's translator
+  input  logic        interrupt_i,   // an interrupt endpoint, which has no PING
   input  logic [11:0] offset_i,      // in the page that c_page points to
   input  logic [10:0] max_packet_i,
   input  logic [3:0]  nak_reload_i,  // RL, 0 for no limit
@@ -44,7 +45,8 @@ module usb_ehci_qtd
   assign is_in  = (token_i.pid == QtdPidIn);
   assign len_o  = (token_i.total < 15'(max_packet_i)) ? token_i.total[10:0] : max_packet_i;
   assign clean  = (rsp_i.flags == '0);
-  assign ping_o = (token_i.pid == QtdPidOut) && token_i.ping && !split_i;
+  assign ping_o = (token_i.pid == QtdPidOut) && token_i.ping && !split_i &&
+                  !interrupt_i;
 
   // Exactly one of these is what happened.
   always_comb begin
@@ -147,7 +149,7 @@ module usb_ehci_qtd
     end
 
     // After an OUT that the device didn't take, or won't take another after, ask first.
-    if (token_i.pid == QtdPidOut && !stall && !split_i) begin
+    if (token_i.pid == QtdPidOut && !stall && !split_i && !interrupt_i) begin
       token_o.ping = !(clean && rsp_i.pid == PidAck);
     end
   end

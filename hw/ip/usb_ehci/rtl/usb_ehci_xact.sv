@@ -59,6 +59,7 @@ module usb_ehci_xact
   input  logic         enabled_i,
   input  usb_speed_e   speed_i,
   input  logic [15:0]  time_left_i,
+  input  logic [2:0]   uframe_i,       // of the frame, as in FRINDEX
   output logic         low_on_full_o,  // to the link, for the whole transaction
 
   // To the link
@@ -302,7 +303,8 @@ module usb_ehci_xact
         if (!enabled_i) begin
           flags_d.aborted = 1'b1;
           state_d         = StResult;
-        end else if (19'(time_left_i) < time_needed) begin
+        end else if (19'(time_left_i) < time_needed ||
+                     (req_q.periodic && req_q.uframe != uframe_i)) begin
           flags_d.not_attempted = 1'b1;
           state_d               = StResult;
         end else begin

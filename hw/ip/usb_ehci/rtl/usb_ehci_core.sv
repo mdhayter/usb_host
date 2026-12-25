@@ -88,7 +88,7 @@ module usb_ehci_core
 
   logic hc_reset, hc_reset_done, run, periodic_en, async_en, doorbell;
   logic halted, uframe, rollover, tt_result;
-  logic async_active, async_addr_we, async_advance, reclamation;
+  logic periodic_active, async_active, async_addr_we, async_advance, reclamation;
   logic usbint, usberrint, port_change;
   logic [31:5] async_addr;
   logic ehci_irq;
@@ -113,8 +113,8 @@ module usb_ehci_core
     .periodic_en_o     (periodic_en),
     .async_en_o        (async_en),
     .doorbell_o        (doorbell),
-    .halted_i          (halted && !async_active),
-    .periodic_active_i (1'b0),
+    .halted_i          (halted && !periodic_active && !async_active),
+    .periodic_active_i (periodic_active),
     .async_active_i    (async_active),
     .reclamation_i     (reclamation),
     .async_addr_we_i   (async_addr_we),
@@ -129,9 +129,6 @@ module usb_ehci_core
     .dma_err_addr_i,
     .intr_o            (ehci_irq)
   );
-
-  logic unused_cmd;
-  assign unused_cmd = periodic_en;
 
   // Capability registers
   always_comb begin
@@ -385,6 +382,10 @@ module usb_ehci_core
   ) u_sched (
     .clk_i,
     .rst_ni         (rst_bus_n),
+    .periodic_enable_i(run && periodic_en),
+    .periodic_active_o(periodic_active),
+    .list_base_i    (reg2hw.periodiclistbase.q),
+    .frindex_i      (hw2reg.frindex.d[12:0]),
     .async_enable_i (run && async_en),
     .async_active_o (async_active),
     .reclamation_o  (reclamation),

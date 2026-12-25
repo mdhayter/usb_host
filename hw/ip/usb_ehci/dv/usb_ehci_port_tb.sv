@@ -61,6 +61,7 @@ module usb_ehci_port_tb;
     .enabled_i    (enabled),
     .speed_i      (port_speed),
     .time_left_i  (time_left),
+    .uframe_i     (frindex[2:0]),
     .low_on_full_o(low_on_full),
     .tx_valid_o   (src_valid[2]),
     .tx_data_o    (src_data[2]),

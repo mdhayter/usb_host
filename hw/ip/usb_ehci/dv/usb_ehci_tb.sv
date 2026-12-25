@@ -29,6 +29,7 @@ module usb_ehci_tb;
   // USBCMD, with an interrupt threshold of one microframe
   localparam logic [31:0] CmdRun = 32'h1_0001;
   localparam logic [31:0] CmdAsync = 32'h20;
+  localparam logic [31:0] CmdPeriodic = 32'h10;
   localparam logic [31:0] CmdDoorbell = 32'h40;
   // PORTSC
   localparam logic [31:0] Ccs = 32'h1;
@@ -582,6 +583,8 @@ module usb_ehci_tb;
   localparam logic [31:0] QhIn = Base + 32'h80;
   localparam logic [31:0] Qtds = Base + 32'h1000;
   localparam logic [31:0] Requests = Base + 32'h2000;
+  localparam logic [31:0] FrameList = Base + 32'h3000;
+  localparam logic [31:0] QhInt = Base + 32'hc0;
   localparam logic [31:0] OutData = Base + 32'h1_0000;
   localparam logic [31:0] InData = Base + 32'h2_0000;
   localparam logic [31:0] Terminate = 32'h1;
@@ -898,6 +901,66 @@ module usb_ehci_tb;
     end
   endtask
 
+  logic [7:0] bytes_expected [$];
+
+  // Waits until USBSTS has these bits, the schedules' status, and no other of the two.
+  task automatic wait_schedules(logic [1:0] want);
+    logic [31:0] status;
+    logic        unused_status;
+    int unsigned waited;
+    waited = 0;
+    do begin
+      read_reg(USB_EHCI_USBSTS_OFFSET, status);
+      waited++;
+    end while (status[15:14] != want && waited < 10_000);
+    unused_status = ^status;
+    check(status[15:14] == want, "the schedules' status");
+  endtask
+
+  // Puts one interrupt queue head into every frame.
+  task automatic start_periodic(logic [31:0] cmd);
+    for (int unsigned i = 0; i < 1024; i++) u_mem.mem[index(FrameList) + i] = QhInt | 32'h2;
+    write_reg(USB_EHCI_PERIODICLISTBASE_OFFSET, FrameList);
+    write_reg(USB_EHCI_USBCMD_OFFSET, cmd | CmdPeriodic);
+    wait_schedules(2'b11);
+  endtask
+
+  // An interrupt endpoint at high speed, polled once in each frame, beside control transfers
+  task automatic test_interrupt();
+    logic [31:0] qtd;
+    int unsigned start, frames;
+    for (int unsigned i = 0; i < 4 * 512; i++) dev_fifo.push_back(8'($urandom));
+    bytes_expected = dev_fifo;
+    write_qh(QhInt, Terminate, 7'd0, EndpIn, 1'b0, 1'b0, 512);
+    u_mem.mem[index(QhInt) + 2][7:0] = 8'h04;
+    make_qtd(TokIn, dev_toggles[EndpIn], 1'b1, InData, 4 * 512, qtd);
+    u_mem.mem[index(QhInt) + 4] = qtd;
+    start_periodic(CmdRun | CmdAsync);
+    start = 0;
+    fork
+      begin
+        while (status_of(qtd)[7] && start < 100 * UframeCycles) begin
+          @(negedge clk);
+          start++;
+        end
+      end
+      control(64'h0012_0000_0100_0680, 18, 0);
+    join
+    frames = start / (8 * UframeCycles);
+    check(status_of(qtd)[31:0] == {status_of(qtd)[31], 31'h0000_8d00} && frames >= 2 && frames <= 4,
+          $sformatf("4 packets in %0d frames, token 0x%x", frames, status_of(qtd)));
+    for (int unsigned i = 0; i < 4 * 512; i++) begin
+      if (u_mem.mem[index(InData) + i / 4][8*(i%4)+:8] != bytes_expected[i]) begin
+        check(1'b0, $sformatf("byte %0d from the interrupt endpoint", i));
+        break;
+      end
+    end
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync);
+    wait_schedules(2'b10);
+    repeat (UframeCycles + 100) @(negedge clk);
+    write_reg(USB_EHCI_USBSTS_OFFSET, StsInt);
+  endtask
+
   task automatic test_hub();
     int unsigned out_time, in_time;
     dev_is_hub = 1'b1;
@@ -1106,6 +1169,7 @@ module usb_ehci_tb;
     set_address(7'd0);
     control(64'h0012_0000_0100_0680, 18, 0);
 
+    test_interrupt();
     test_hub();
     write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun);
     test_babble();
