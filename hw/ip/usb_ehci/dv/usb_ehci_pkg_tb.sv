@@ -12,7 +12,7 @@ module usb_ehci_pkg_tb;
 
   task automatic check_pid(pid_e pid, logic [7:0] expected);
     if (pid_byte(pid) != expected) begin
-      $display("ERROR: %s is %02x, expected %02x", pid.name(), pid_byte(pid), expected);
+      $display("ERROR: %s is 0x%02x, expected 0x%02x", pid.name(), pid_byte(pid), expected);
       errors++;
     end
   endtask
@@ -43,7 +43,7 @@ module usb_ehci_pkg_tb;
       if (pid_byte_ok(8'(i))) begin
         accepted++;
         if ((i >> 4) + (i & 15) != 15) begin
-          $display("ERROR: %02x accepted", i);
+          $display("ERROR: 0x%02x accepted", i);
           errors++;
         end
       end

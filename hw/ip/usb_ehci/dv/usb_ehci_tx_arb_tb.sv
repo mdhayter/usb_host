@@ -104,7 +104,7 @@ module usb_ehci_tx_arb_tb;
           errors++;
           if (errors <= 10) begin
             // The bits are in the order of outputs_t.
-            $display("ERROR: cycle %0d: outputs %b, expected %b", cycle, ours, reference);
+            $display("ERROR: cycle %0d: outputs 0b%b, expected 0b%b", cycle, ours, reference);
           end
         end
         for (int unsigned i = 0; i < 3; i++) begin
