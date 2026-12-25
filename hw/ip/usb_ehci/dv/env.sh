@@ -45,7 +45,8 @@ setup_core() {
   rm -rf "$dir"
   mkdir -p "$dir"
   (cd "$pavona" && fusesoc --cores-root hw --cores-root "$repo/hw" run \
-    --build-root "$dir/fusesoc" --setup --target=sim "$core") > "$dir/setup.log" 2>&1 || {
+    --mapping=lowrisc:prim_generic:all:0.1 --build-root "$dir/fusesoc" \
+    --setup --target=sim "$core") > "$dir/setup.log" 2>&1 || {
     tail -20 "$dir/setup.log" >&2
     die "FuseSoC failed for $core"
   }

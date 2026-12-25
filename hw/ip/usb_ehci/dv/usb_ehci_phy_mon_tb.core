@@ -1,0 +1,33 @@
+CAPI=2:
+# Copyright Mark Hayter.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+name: "lowrisc:dv:usb_ehci_phy_mon_tb"
+description: "Test of usb_ehci_phy_mon (run.sh)"
+filesets:
+  files_dv:
+    depend:
+      - lowrisc:ip:usb_ehci
+    files:
+      - usb_ehci_phy_mon_tb.sv
+    file_type: systemVerilogSource
+
+  files_verilator_waiver:
+    depend:
+      - lowrisc:lint:common
+      - lowrisc:lint:comportable
+
+targets:
+  default: &default_target
+    filesets:
+      - tool_verilator ? (files_verilator_waiver)
+      - files_dv
+    toplevel: usb_ehci_phy_mon_tb
+
+  # run.sh and lint.sh use this target's file list.
+  sim:
+    <<: *default_target
+    default_tool: verilator
+    tools:
+      verilator:
+        mode: lint-only

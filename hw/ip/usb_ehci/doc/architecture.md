@@ -399,7 +399,7 @@ The USB3300 is the second PHY to keep working: the imported link was written and
   A package holds a named set of values for each PHY tested (TUSB1210, USB3300), and the default is plain ULPI 1.1 behaviour.
 - **Board-level differences stay at the chip level.**
   The reset pin's polarity and timing, the PHY's reference clock, and the pin timing constraints belong to each board's chip level and constraint files.
-  The adapter takes a reset request and reports when the PHY's clock runs; it does not drive the PHY's reset pin itself.
+  The adapter has no part in the PHY's reset pin and clock: `usb_ehci_phy_mon` drives the pin and watches the clock (see [PHY register access](#phy-register-access)).
 - **One set of constraints covers both PHYs tested.**
   The TUSB1210 needs 6 ns of input setup, against the USB3300's 5 ns; its outputs change 1.2–5 ns after the clock, against the USB3300's 2–5 ns (USB3300 data sheet, table 6.2, as quoted in the imported `ulpi_link.v`).
   The TUSB1210's numbers are the stricter on every path, including the bus release after `DIR`, so a design that meets them meets the USB3300's.
@@ -440,6 +440,8 @@ It is not built into the hardware: firmware provides it.
   With the PHY's clock stopped (reset, low power mode or no power) the access ends at once with `ERR` = `NO_CLOCK`: it does not wake the PHY as ChipIdea's ULPI viewport can, since tuning is written while the port is powered and awake, and an access the PHY does not complete ends with `ERR` = `TIMEOUT`, so software never waits for ever.
 - **`PHY_CTRL.RESET`:** holds a port's PHY in reset, through the chip level's reset pin.
 - **`PHY_STATUS`:** each PHY's clock running (`CLK_RUNNING`), and the sticky `LOST` bit, with the `phy_lost` interrupt, for a PHY whose clock stopped when the controller had neither reset it nor put it in low power mode.
+  `usb_ehci_phy_mon` makes both from a divided copy of the PHY's clock, synchronised to the bus clock.
+  It also drives the PHY's reset pin, and holds the logic on the PHY's clock in reset while the PHY is in reset and from its loss until the clock is back; in low power mode that logic keeps its state.
 - **After a PHY reset** the tuning is lost, and firmware writes it again (see [What resets the PHY](#what-resets-the-phy)).
 - **On an ASIC** the chip-level glue maps the same requests to the PHY macro's own tuning inputs or control port.
 
@@ -463,13 +465,13 @@ The TUSB1210's registers, the vendor ones included, return to their defaults whe
   The PHY's registers are untouched, and so are attach and detach, suspend and resume (`SuspendM` keeps the registers), and the handover of a port to the companion.
 - **The Function Control `Reset` bit does not clear the registers either.**
   It resets the PHY's transceiver core but "does not reset the ULPI interface or ULPI register set" (TUSB1210 data sheet, `FUNC_CTRL`), so the adapter may use it at start-up or on request without losing the tuning.
-- **The PHY's reset pin:** driven by the chip level, from the block's reset and the adapter's reset request.
+- **The PHY's reset pin:** driven by `usb_ehci_phy_mon`, from the block's reset and `PHY_CTRL.RESET`.
   Software causes both: a chip reset restarts the firmware, and a block reset (for example through the reset manager) is followed by the driver's start-up, which writes the tuning before the port is powered (`PORTSC.PP`) and handed to this controller (`CONFIGFLAG`).
 - **`USBCMD.HCRESET` does not reset the PHY** (see the theory of operation), so the EHCI driver's resets, which Linux does at start-up and after errors, keep the tuning without a PHY driver.
-- **The adapter never resets the PHY on its own.**
-  If the PHY stops answering, the adapter reports it and software decides what to do.
+- **The hardware never uses the reset pin on its own.**
+  If the PHY stops, `PHY_STATUS` shows it and software decides what to do.
 - **Loss of the PHY's power** is the one reset software does not cause: a supply glitch, or a PHY powered separately from the chip.
-  The adapter sees the PHY's clock stop and restart, with `DIR` high while the PHY starts.
+  `usb_ehci_phy_mon` sees the PHY's clock stop and restart.
   It sets `PHY_STATUS.LOST` and raises the `phy_lost` interrupt; the port's state is lost anyway, and firmware writes the tuning again before it powers the port.
   On the current boards the PHY shares the board's supply, so this means the whole board browned out.
 

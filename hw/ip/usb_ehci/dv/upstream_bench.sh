@@ -76,7 +76,8 @@ simulate() {
   # The testbench reads the memories' contents from its directory.
   cp -r "$soc" "$dir"
   cd "$dir"
-  iverilog -g2012 -I . -I "$prim_rtl" -o bench.vvp "$bench/tb_host_bench.v" \
+  # -s: without it, the modules in rtl/ that the bench doesn't use would be tops too.
+  iverilog -g2012 -s tb_host_bench -I . -I "$prim_rtl" -o bench.vvp "$bench/tb_host_bench.v" \
     "$bench/ulpi_phy_model.v" top.v "$@" > build.log 2>&1 || {
     cat build.log
     return 1

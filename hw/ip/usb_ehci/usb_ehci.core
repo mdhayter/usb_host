@@ -9,9 +9,13 @@ filesets:
     depend:
       - lowrisc:ip:usb_ehci_pkg
       - lowrisc:prim:assert
+      - lowrisc:prim:flop_2sync
+      - lowrisc:prim:mubi
+      - lowrisc:prim:rst_sync
     files:
       - rtl/usb_ehci_chirp.sv
       - rtl/usb_ehci_frame_timer.sv
+      - rtl/usb_ehci_phy_mon.sv
       - rtl/usb_ehci_tx_arb.sv
       - rtl/usb_ehci_ulpi.sv
       - rtl/usb_ehci_xact.sv
