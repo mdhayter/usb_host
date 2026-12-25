@@ -301,15 +301,18 @@ They need a more complex allocator, and small packets are limited by descriptor 
 
 ## Transaction engine and microframe scheduler
 
-The transaction engine runs one transaction at a time: SETUP, OUT, IN or PING, optionally preceded by a start- or complete-split token (`SSPLIT`, `CSPLIT`).
+The transaction engine (`usb_ehci_xact`) runs one transaction at a time, at any speed: SETUP, OUT, IN or PING, optionally preceded by a start- or complete-split token (`SSPLIT`, `CSPLIT`).
 It does not need the high-bandwidth PID sequences (DATA2, DATA1, MDATA), since high-bandwidth endpoints are not supported.
-It generates CRC5 and CRC16, checks received CRC16, applies the turnaround timeout and reports the handshake or data PID.
-Its starting point is the imported `usb_xact.v`, which already does all of this at high speed.
-The turnaround timeout and inter-packet delays follow the port's speed, for the root-port transaction translator.
+It generates CRC5 and CRC16, checks received CRC16, applies the turnaround timeout of the port's speed and reports the handshake or data PID.
 
-The microframe scheduler in front of it takes requests from the schedule engine's FIFO and starts each only if it fits before the next SOF, from the packet length and the bit-stuffing worst case (USB 2.0 section 5.11.3).
-This replaces the imported engine's fixed guard window (`GUARD_LO`, `GUARD_HI`).
-A request that does not fit is returned as not attempted, and the schedule engine tries it again in a later microframe (asynchronous) or reports it as missed (periodic, per EHCI's rules for each element).
+- **Request:** the kind, address, endpoint, data toggle, length, packet buffer slot and split token (`xact_req_t`), with a valid and ready handshake.
+- **Result:** the device's PID, the bytes received, and flags for what went wrong (`xact_rsp_t`).
+  What it means for the schedule is for the engine that asked.
+- **Fit before the SOF:** a transaction starts only if it must end before the port's next SOF, from its length, the bit-stuffing worst case (USB 2.0 section 5.11.3), the latest answer, and `time_left` of the frame timer.
+  One that does not fit is returned at once as not attempted, and the schedule engine tries it again in a later microframe (asynchronous) or reports it as missed (periodic, per EHCI's rules for each element).
+- **Low-speed device behind a full-speed hub:** the request says so, and the link then uses the PHY's `XcvrSelect` 3 for the transaction, but not for the SOFs.
+
+The microframe scheduler, still to come, takes requests from the schedule engine's FIFO, puts periodic ones first, and gives each to the engine in its microframe.
 
 ## Link and frame timer
 
@@ -562,7 +565,7 @@ The plan for each file:
 | `utmi_host_link.v` | Reference for the link's UTMI+ side | Its USB3300 register emulation is not needed |
 | `usb_hs_chirp.v` | Part of `usb_ehci_port_ctrl` | Started by `PORTSC.PR` and timed in hardware, not armed by software; its times are in cycles, since a PHY can let `NXT` toggle during a chirp (TUSB1210 errata) |
 | `usb_sof.v` | `usb_ehci_frame_timer` | `FRINDEX` and the run and halt of `USBCMD`; the SOF's number one microframe behind it; full-speed SOFs and keep-alives; the time left for the scheduler; an aborted SOF is not sent again |
-| `usb_xact.v` | `usb_ehci_xact` (rewritten), the transaction engine | Requests from the scheduler FIFO, data from the packet buffer slots, no fixed guard window |
+| `usb_xact.v` | `usb_ehci_xact`, the transaction engine | Requests and results as structures; packets up to 1024 bytes in packet buffer slots; full and low speed; isochronous transactions; a check that the transaction fits before the SOF instead of a fixed guard window |
 | `usb_tx_mux.v` | Part of `usb_ehci_link` | The link chooses the next source itself, as the choice must not change once the PHY has the first byte |
 | `usb_xact_arb.v`, `usb_bufs.v`, `usb_bulk_in.v` | Not used | Reference only |
 

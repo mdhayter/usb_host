@@ -183,25 +183,43 @@ package usb_ehci_pkg;
 
   // The SPLIT token that goes before a transaction (USB 2.0 section 8.4.2.2)
   typedef struct packed {
-    logic       no_handshake;  // start-split of an isochronous OUT
-    logic [1:0] ep_type;
-    logic       e;
-    logic       s;
-    logic [6:0] port;
+    logic       en;        // without this, no SPLIT token
+    logic       complete;  // complete-split, not start-split
     logic [6:0] hub_addr;
-    logic [1:0] reserved;
-    logic       complete;      // complete-split, not start-split
-    logic       en;            // without this, no SPLIT token
+    logic [6:0] port;
+    logic       s;         // S and E as in the token: they depend on speed and type
+    logic       e;
+    logic [1:0] ep_type;   // 0 control, 1 isochronous, 2 bulk, 3 interrupt
   } xact_split_t;
 
-  // What went wrong in a transaction
+  // One transaction, to the transaction engine
   typedef struct packed {
-    logic pid_err;   // the identifier fails its check, or a handshake is not one byte
-    logic overflow;  // more than 512 bytes
-    logic rx_err;    // the PHY reported an error
-    logic crc_err;   // the CRC16 is wrong, or the packet too short to have one
-    logic aborted;   // the PHY took the bus while we sent
-    logic timeout;   // no answer
+    xact_kind_e  kind;
+    logic [6:0]  addr;
+    logic [3:0]  endp;
+    logic        data1;        // SETUP and OUT: send DATA1, not DATA0
+    logic [10:0] len;          // bytes of payload to send, or the most to receive: up to 1024
+    logic [2:0]  slot;         // the packet buffer's slot
+    logic        iso;          // isochronous: no handshake
+    logic        low_on_full;  // for a low-speed device behind a full-speed hub
+    xact_split_t split;
+  } xact_req_t;
+
+  // What went wrong in a transaction. Without a flag, pid is the device's answer.
+  typedef struct packed {
+    logic not_attempted;  // it doesn't fit before the next SOF: nothing was sent
+    logic aborted;        // a packet was not sent whole, or the port is not enabled
+    logic timeout;        // no answer, or one that didn't end
+    logic pid_err;        // the identifier fails its check, or doesn't match the packet's length
+    logic crc_err;        // the CRC16 is wrong, or the packet too short to have one
+    logic rx_err;         // the PHY reported an error
+    logic overflow;       // more payload than the request's len
   } xact_flags_t;
+
+  typedef struct packed {
+    xact_flags_t flags;
+    logic [3:0]  pid;  // of the handshake or data packet received, 0 if there is none
+    logic [10:0] len;  // IN: bytes of payload received
+  } xact_rsp_t;
 
 endpackage
