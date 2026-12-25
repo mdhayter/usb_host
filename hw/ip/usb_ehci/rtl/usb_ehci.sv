@@ -10,15 +10,16 @@ module usb_ehci
   import usb_ehci_pkg::*;
   import usb_ehci_reg_pkg::*;
 #(
-  parameter int unsigned NumPorts   = 1,
-  parameter int unsigned NumSlots   = 4,     // 1024-byte packet buffer slots
-  parameter int unsigned IsoLead    = 1,     // microframes
-  parameter int unsigned DmaMaxReqs = 4,     // most DMA accesses outstanding
-  parameter bit          Companion  = 1'b0,
-  parameter bit          RootPortTt = 1'b1,
+  parameter int unsigned NumPorts         = 1,
+  parameter int unsigned NumSlots         = 4,     // 1024-byte packet buffer slots
+  parameter int unsigned IsoLead          = 1,     // microframes
+  parameter int unsigned AsyncSleepCycles = 500,   // 10 us at 50 MHz
+  parameter int unsigned DmaMaxReqs       = 4,     // most DMA accesses outstanding
+  parameter bit          Companion        = 1'b0,
+  parameter bit          RootPortTt       = 1'b1,
   parameter logic [NumAlerts-1:0] AlertAsyncOn = {NumAlerts{1'b1}},
   // Number of cycles a differential skew is tolerated on the alert signal
-  parameter int unsigned AlertSkewCycles = 1
+  parameter int unsigned AlertSkewCycles  = 1
 ) (
   input  logic                                      clk_i,
   input  logic                                      rst_ni,
@@ -73,12 +74,13 @@ module usb_ehci
   logic [31:0] dma_err_addr;
 
   usb_ehci_core #(
-    .NumPorts       (NumPorts),
-    .NumSlots       (NumSlots),
-    .IsoLead        (IsoLead),
-    .RootPortTt     (RootPortTt),
-    .AlertAsyncOn   (AlertAsyncOn),
-    .AlertSkewCycles(AlertSkewCycles)
+    .NumPorts        (NumPorts),
+    .NumSlots        (NumSlots),
+    .IsoLead         (IsoLead),
+    .AsyncSleepCycles(AsyncSleepCycles),
+    .RootPortTt      (RootPortTt),
+    .AlertAsyncOn    (AlertAsyncOn),
+    .AlertSkewCycles (AlertSkewCycles)
   ) u_core (
     .clk_i,
     .rst_ni,

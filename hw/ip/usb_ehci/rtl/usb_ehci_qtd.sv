@@ -2,8 +2,8 @@
 // Licensed under the Apache License, Version 2.0, see LICENSE for details.
 // SPDX-License-Identifier: Apache-2.0
 //
-// What the result of a transaction changes in the overlay of a queue head (EHCI 1.0 sections
-// 4.10.3, 4.10.4 and 4.15.1), and which interrupts it causes. Combinational.
+// What the result of a transaction changes in the overlay of a queue head (EHCI 1.0 sections 4.9,
+// 4.10.3, 4.10.4, 4.11 and 4.15.1), and which interrupts it causes. Combinational.
 
 module usb_ehci_qtd
   import usb_ehci_pkg::*;
@@ -11,11 +11,15 @@ module usb_ehci_qtd
   input  qtd_token_t  token_i,
   input  logic [11:0] offset_i,      // in the page that c_page points to
   input  logic [10:0] max_packet_i,
-  input  xact_rsp_t   rsp_i,
+  input  logic [3:0]  nak_reload_i,  // RL, 0 for no limit
+  input  logic [3:0]  nak_cnt_i,
+  input  xact_rsp_t   rsp_i,         // of a PING if ping_o is high
 
   output logic [10:0] len_o,         // payload expected: the rest, or a whole packet
+  output logic        ping_o,        // the next transaction is a PING, not an OUT
   output qtd_token_t  token_o,
   output logic [11:0] offset_o,
+  output logic [3:0]  nak_cnt_o,
   output logic        moved_o,       // the transfer has gone on, if only by an empty packet
   output logic        retired_o,     // the qTD is complete, or the queue halted
   output logic        usbint_o,      // for USBSTS
@@ -27,9 +31,10 @@ module usb_ehci_qtd
   logic [10:0] moved_len;
   logic [12:0] offset_sum;
 
-  assign is_in = (token_i.pid == QtdPidIn);
-  assign len_o = (token_i.total < 15'(max_packet_i)) ? token_i.total[10:0] : max_packet_i;
-  assign clean = (rsp_i.flags == '0);
+  assign is_in  = (token_i.pid == QtdPidIn);
+  assign len_o  = (token_i.total < 15'(max_packet_i)) ? token_i.total[10:0] : max_packet_i;
+  assign clean  = (rsp_i.flags == '0);
+  assign ping_o = (token_i.pid == QtdPidOut) && token_i.ping;
 
   // Exactly one of these is what happened.
   always_comb begin
@@ -46,11 +51,11 @@ module usb_ehci_qtd
     end else begin
       unique case (rsp_i.pid)
         PidAck: begin
-          moved_o = !is_in;
+          moved_o = !is_in && !ping_o;
           error   = is_in;
         end
         PidNyet: begin
-          moved_o = (token_i.pid == QtdPidOut);
+          moved_o = (token_i.pid == QtdPidOut) && !ping_o;
           error   = !moved_o;
         end
         PidNak: begin
@@ -74,8 +79,8 @@ module usb_ehci_qtd
     end
   end
 
-  logic unused_events;
-  assign unused_events = ^{repeated, nak};  // they change nothing
+  logic unused_repeated;
+  assign unused_repeated = repeated;  // it changes nothing
 
   assign moved_len  = is_in ? rsp_i.len : len_o;
   assign offset_sum = 13'(offset_i) + 13'(moved_len);
@@ -110,6 +115,23 @@ module usb_ehci_qtd
       retired_o = 1'b1;
     end
     token_o.active = token_i.active && !retired_o;
+
+    // After an OUT that the device didn't take, or won't take another after, ask first.
+    if (token_i.pid == QtdPidOut && !stall) begin
+      token_o.ping = !(clean && rsp_i.pid == PidAck);
+    end
+  end
+
+  // While the transfer goes on NAKs count anew. EHCI asks for it only after a NYET.
+  always_comb begin
+    nak_cnt_o = nak_cnt_i;
+    if (nak_reload_i != '0) begin
+      if (moved_o) begin
+        nak_cnt_o = nak_reload_i;
+      end else if (nak) begin
+        nak_cnt_o = nak_cnt_i - 4'd1;
+      end
+    end
   end
 
   // A short packet is one that ends the qTD with bytes left.

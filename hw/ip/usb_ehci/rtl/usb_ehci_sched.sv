@@ -7,13 +7,18 @@
 
 module usb_ehci_sched
   import usb_ehci_pkg::*;
-(
+#(
+  parameter int unsigned AsyncSleepCycles = 500
+) (
   input  logic         clk_i,
   input  logic         rst_ni,
 
   // See usb_ehci_async
   input  logic         async_enable_i,
   output logic         async_active_o,
+  output logic         reclamation_o,
+  input  logic         doorbell_i,
+  output logic         async_advance_o,
   input  logic         uframe_i,
   input  logic [31:5]  async_addr_i,
   output logic         async_addr_we_o,
@@ -62,11 +67,16 @@ module usb_ehci_sched
   logic [11:0]  move_offset;
   logic [10:0]  move_len;
 
-  usb_ehci_async u_async (
+  usb_ehci_async #(
+    .SleepCycles(AsyncSleepCycles)
+  ) u_async (
     .clk_i,
     .rst_ni,
     .enable_i        (async_enable_i),
     .active_o        (async_active_o),
+    .reclamation_o,
+    .doorbell_i,
+    .async_advance_o,
     .uframe_i,
     .addr_i          (async_addr_i),
     .addr_we_o       (async_addr_we_o),

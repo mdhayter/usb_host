@@ -14,13 +14,14 @@ module usb_ehci_core
   import usb_ehci_pkg::*;
   import usb_ehci_reg_pkg::*;
 #(
-  parameter int unsigned NumPorts   = 1,
-  parameter int unsigned NumSlots   = 4,
-  parameter int unsigned IsoLead    = 1,
-  parameter bit          RootPortTt = 1'b1,
+  parameter int unsigned NumPorts         = 1,
+  parameter int unsigned NumSlots         = 4,
+  parameter int unsigned IsoLead          = 1,
+  parameter int unsigned AsyncSleepCycles = 500,   // 10 us at 50 MHz
+  parameter bit          RootPortTt       = 1'b1,
   parameter logic [NumAlerts-1:0] AlertAsyncOn = {NumAlerts{1'b1}},
   // Number of cycles a differential skew is tolerated on the alert signal
-  parameter int unsigned AlertSkewCycles = 1
+  parameter int unsigned AlertSkewCycles  = 1
 ) (
   input  logic                                      clk_i,
   input  logic                                      rst_ni,
@@ -85,7 +86,7 @@ module usb_ehci_core
 
   logic hc_reset, hc_reset_done, run, periodic_en, async_en, doorbell;
   logic halted, uframe, rollover;
-  logic async_active, async_addr_we;
+  logic async_active, async_addr_we, async_advance, reclamation;
   logic usbint, usberrint;
   logic [31:5] async_addr;
   logic ehci_irq;
@@ -113,7 +114,7 @@ module usb_ehci_core
     .halted_i          (halted && !async_active),
     .periodic_active_i (1'b0),
     .async_active_i    (async_active),
-    .reclamation_i     (1'b0),
+    .reclamation_i     (reclamation),
     .async_addr_we_i   (async_addr_we),
     .async_addr_i      (async_addr),
     .uframe_i          (uframe),
@@ -121,14 +122,14 @@ module usb_ehci_core
     .usberrint_i       (usberrint),
     .port_change_i     (1'b0),
     .rollover_i        (rollover),
-    .async_advance_i   (1'b0),
+    .async_advance_i   (async_advance),
     .dma_err_i,
     .dma_err_addr_i,
     .intr_o            (ehci_irq)
   );
 
   logic unused_cmd;
-  assign unused_cmd = ^{periodic_en, doorbell};
+  assign unused_cmd = periodic_en;
 
   // Capability registers
   always_comb begin
@@ -303,11 +304,16 @@ module usb_ehci_core
   // Schedule and DMA //
   //////////////////////
 
-  usb_ehci_sched u_sched (
+  usb_ehci_sched #(
+    .AsyncSleepCycles(AsyncSleepCycles)
+  ) u_sched (
     .clk_i,
     .rst_ni         (rst_bus_n),
     .async_enable_i (run && async_en),
     .async_active_o (async_active),
+    .reclamation_o  (reclamation),
+    .doorbell_i     (doorbell),
+    .async_advance_o(async_advance),
     .uframe_i       (uframe),
     .async_addr_i   (reg2hw.asynclistaddr.q),
     .async_addr_we_o(async_addr_we),

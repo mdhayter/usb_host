@@ -13,6 +13,7 @@ module usb_ehci_async_tb;
 
   localparam int unsigned Words = 65536;  // 64 pages
   localparam logic [31:0] Base = 32'h1000_0000;
+  localparam int unsigned SleepCycles = 300;
   localparam int unsigned MaxQhs = 6;
   localparam int unsigned MaxQtds = 6;    // for each queue head
 
@@ -27,7 +28,8 @@ module usb_ehci_async_tb;
 
   logic         enable = 1'b0;
   logic         uframe = 1'b0;
-  logic         active, addr_we, usbint, usberrint;
+  logic         active, reclamation, async_advance, addr_we, usbint, usberrint;
+  logic         doorbell;
   logic [31:5]  addr_q, addr;
   logic         slot_valid, slot_take, slot_free, buf_we;
   logic [2:0]   slot, slot_free_idx;
@@ -48,23 +50,31 @@ module usb_ehci_async_tb;
   // As USBCMD.RS and ASYNCLISTADDR do
   logic        stopped;
   logic        addr_set = 1'b0;
+  logic        ring = 1'b0;
   logic [31:5] addr_first = '0;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       addr_q  <= '0;
       stopped <= 1'b0;
+      doorbell <= 1'b0;
     end else begin
       stopped <= enable && (stopped || err);
+      doorbell <= ring || (doorbell && !async_advance);
       if (addr_set) addr_q <= addr_first;
       else if (addr_we) addr_q <= addr;
     end
   end
 
-  usb_ehci_sched u_dut (
+  usb_ehci_sched #(
+    .AsyncSleepCycles(SleepCycles)
+  ) u_dut (
     .clk_i          (clk),
     .rst_ni         (rst_n),
     .async_enable_i (enable && !stopped),
     .async_active_o (active),
+    .reclamation_o  (reclamation),
+    .doorbell_i     (doorbell),
+    .async_advance_o(async_advance),
     .uframe_i       (uframe),
     .async_addr_i   (addr_q),
     .async_addr_we_o(addr_we),
@@ -211,6 +221,7 @@ module usb_ehci_async_tb;
 
   int unsigned num_qhs;
   logic        high [MaxQhs];
+  logic        linked [MaxQhs];
 
   task automatic build_qtd(int unsigned q, int unsigned i, int unsigned count, qtd_pid_e pid,
                            int unsigned max_packet, ref int unsigned next_page);
@@ -275,6 +286,8 @@ module usb_ehci_async_tb;
       ep[14]     = dtc;
       ep[15]     = (q == 0);
       ep[26:16]  = 11'(max_packet);
+      ep[31:28]  = 4'($urandom_range(3));  // RL
+      linked[q]  = 1'b1;
       want[widx(a)]     = qh_addr((q + 1) % num_qhs) | 32'h2;
       want[widx(a) + 1] = ep;
       want[widx(a) + 2] = 32'h4000_0000;
@@ -282,7 +295,8 @@ module usb_ehci_async_tb;
       want[widx(a) + 4] = qtd_addr(q, 0);
       want[widx(a) + 5] = 32'h1;
       // A halted one has work left, which must stay.
-      want[widx(a) + 6] = {1'($urandom), ($urandom_range(7) == 0) ? 31'h40 : 31'h0};
+      want[widx(a) + 6] = {1'($urandom), ($urandom_range(7) == 0) ? 31'h40 : 31'h0} |
+                          32'($urandom_range(1));
       for (int unsigned i = 0; i <= count; i++) begin
         if (dtc) pid = qtd_pid_e'($urandom_range(2));
         build_qtd(q, i, count, pid, max_packet, next_page);
@@ -296,40 +310,47 @@ module usb_ehci_async_tb;
   // Devices //
   /////////////
 
-  // The model's view of a queue head is its overlay in want.
+  // The qTD that queue head q goes on with when its overlay is not active, 0 for none
+  function automatic logic [31:0] next_qtd(int unsigned q);
+    logic [15:0] o;
+    logic [31:0] ptr;
+    o   = widx(qh_addr(q));
+    ptr = want[o + 4];
+    if (want[o + 6][30:16] != '0 && !want[o + 5][0]) ptr = want[o + 5];
+    if (ptr[0]) return '0;
+    ptr[4:0] = '0;
+    return want[widx(ptr) + 2][7] ? ptr : '0;
+  endfunction
 
-  // Loads the next qTD of queue head q, if it needs one and there is one. Whether it has one now.
-  function automatic logic advance(int unsigned q);
-    logic [15:0] o, d;
-    logic [31:5] ptr;
-    qtd_token_t  t, n;
-    logic        unused_t;
+  function automatic logic has_work(int unsigned q);
+    logic [15:0] o;
     o = widx(qh_addr(q));
-    t = want[o + 6];
-    unused_t = ^t;
-    if (t.active) return 1'b1;
-    if (t.halted || !high[q]) return 1'b0;
-    if (t.total != '0 && !want[o + 5][0]) begin
-      ptr = want[o + 5][31:5];
-    end else begin
-      ptr = want[o + 4][31:5];
-      if (want[o + 4][0]) return 1'b0;
-    end
-    d = widx({ptr, 5'd0});
-    n = want[d + 2];
-    if (!n.active) return 1'b0;
-    n.ping = t.ping;
-    if (!want[o + 1][14]) n.data1 = t.data1;
-    want[o + 3] = {ptr, 5'd0};
-    want[o + 4] = want[d];
-    want[o + 5] = want[d + 1];
-    want[o + 6] = n;
+    if (!linked[q] || !high[q]) return 1'b0;
+    return want[o + 6][7] || (!want[o + 6][6] && next_qtd(q) != '0);
+  endfunction
+
+  // Loads that qTD. The NAK counter starts from RL.
+  task automatic load_qtd(int unsigned q);
+    logic [15:0] o, d;
+    logic [31:0] ptr;
+    logic        data1, ping;
+    o     = widx(qh_addr(q));
+    ptr   = next_qtd(q);
+    d     = widx(ptr);
+    data1 = want[o + 6][31];
+    ping  = want[o + 6][0];
+    want[o + 3]      = ptr;
+    want[o + 4]      = want[d];
+    want[o + 5]      = want[d + 1];
+    want[o + 5][4:1] = want[o + 1][31:28];
+    want[o + 6]      = want[d + 2];
+    want[o + 6][0]   = ping;
+    if (!want[o + 1][14]) want[o + 6][31] = data1;
     want[o + 7] = want[d + 3];
     for (int unsigned b = 1; b < 5; b++) begin
       want[o + 7 + 16'(b)] = want[d + 3 + 16'(b)] & 32'hffff_f000;
     end
-    return 1'b1;
-  endfunction
+  endtask
 
   // The address of the payload's byte i, from the overlay
   function automatic logic [31:0] payload_addr(int unsigned q, int unsigned i);
@@ -354,6 +375,11 @@ module usb_ehci_async_tb;
     end
   end
 
+  // The counter goes to memory with the rest of the overlay.
+  function automatic void write_nak(int unsigned q);
+    want[widx(qh_addr(q)) + 5][4:1] = nak_cnt;
+  endfunction
+
   // Something that halts the queue, or an error that counts
   task automatic fail(int unsigned q, logic is_stall, logic is_babble);
     logic [15:0] o;
@@ -367,7 +393,9 @@ module usb_ehci_async_tb;
       t.xact_err = 1'b1;
       if (t.cerr == 2'd1) t.halted = 1'b1;
       if (t.cerr != '0) t.cerr--;
+      if (t.pid == QtdPidOut) t.ping = 1'b1;
     end
+    write_nak(q);
     if (t.halted) begin
       t.active                    = 1'b0;
       want[widx(want[o + 3]) + 2] = t;
@@ -390,6 +418,8 @@ module usb_ehci_async_tb;
     t.total  = t.total - 15'(n);
     t.c_page = t.c_page + 3'(pos / 4096);
     if (t.cerr != '0) t.cerr = 2'd3;
+    if (want[o + 1][31:28] != '0) nak_cnt = want[o + 1][31:28];
+    write_nak(q);
     want[o + 7][11:0] = 12'(pos);
     if (t.total == '0 || short_packet) begin
       t.active                  = 1'b0;
@@ -400,12 +430,116 @@ module usb_ehci_async_tb;
     want[o + 6] = t;
   endtask
 
+  // The walk, as the model follows it from the reads of queue heads
+  logic        model_reclamation = 1'b0;
+  // The NAK counters: 0 for wait for the head, 1 for load again, 2 for wait for a start event
+  int unsigned model_nak = 0;
+  logic        model_sleeps = 1'b0;
+  logic        want_xact = 1'b0;     // the last one read must have a transaction
+  logic [3:0]  nak_cnt = '0;         // its NAK counter in the engine
+  int unsigned fetched_q = 0;
+  logic [31:0] next_link = '0;       // which must be read next
+  logic [31:0] old_link = '0;        // or this one, if software has just changed the pointer
+  int unsigned sleep_cycles = 0;
+  int unsigned sleeps = 0;
+  int unsigned head_reads = 0;
+  int unsigned pings = 0;
+  int unsigned payload_reads = 0;    // since the last queue head
+  logic        paused = 1'b0;        // the time of a sleep is not to be checked
+
+  task automatic start_event();
+    model_reclamation = 1'b1;
+    if (model_nak == 2 || model_sleeps) model_nak = 0;
+    model_sleeps = 1'b0;
+  endtask
+
+  task automatic pulse_uframe();
+    uframe = 1'b1;
+    start_event();
+    @(negedge clk);
+    uframe = 1'b0;
+  endtask
+
+  task automatic fetched(logic [31:0] a);
+    int unsigned q;
+    logic [15:0] o;
+    logic [3:0]  rl;
+    q = (a - Base) / 64;
+    o = widx(a);
+    check(q < num_qhs && linked[q] && (a == next_link || a == old_link), "the next queue head");
+    check(!want_xact, "a transaction for the one before");
+    if (model_sleeps) begin
+      check(sleep_cycles + 20 >= SleepCycles && (paused || sleep_cycles < SleepCycles + 20),
+            $sformatf("it slept for %0d cycles", sleep_cycles));
+      start_event();
+    end
+    paused    = 1'b0;
+    fetched_q = q;
+    payload_reads = 0;
+    want_xact = 1'b0;
+    next_link = {want[o][31:5], 5'd0};
+    old_link  = next_link;
+    if (q == 0) begin
+      head_reads++;
+      if (!model_reclamation) begin
+        model_sleeps = 1'b1;
+        sleep_cycles = 0;
+        next_link    = a;
+        old_link     = a;
+        sleeps++;
+        return;
+      end
+      model_reclamation = 1'b0;
+      if (model_nak < 2) model_nak++;
+    end
+    if (!has_work(q)) return;
+    rl      = want[o + 1][31:28];
+    nak_cnt = (model_nak == 1 && rl != '0) ? rl : want[o + 5][4:1];
+    if (!want[o + 6][7]) begin
+      load_qtd(q);
+      nak_cnt = rl;
+    end
+    want_xact = (rl == '0 || nak_cnt != '0);
+  endtask
+
+  // The last cycle's burst, if it reads a queue head
+  logic        qh_read, payload_read;
+  logic [31:0] qh_read_addr;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      qh_read      <= 1'b0;
+      payload_read <= 1'b0;
+      qh_read_addr <= '0;
+    end else begin
+      qh_read      <= req_valid && req_ready && !req.we && req.addr[31:12] == Base[31:12];
+      qh_read_addr <= {req.addr, 2'b00};
+      payload_read <= req_valid && req_ready && !req.we && req.addr[31:12] >= Base[31:12] + 20'd2;
+    end
+  end
+
+  // Follows the reads, and ends some sleeps with a microframe.
+  int unsigned quiet_cycles = 0;
+  initial begin
+    forever begin
+      @(negedge clk);
+      quiet_cycles = (idle && !req_valid) ? quiet_cycles + 1 : 0;
+      // Not at its very end, where the engine is a little ahead of what shows here
+      if (model_sleeps && quiet_cycles > 5 && sleep_cycles + 20 < SleepCycles) begin
+        check(!reclamation, "RECLAMATION is 0 in a sleep");
+        if ($urandom_range(3000) == 0) pulse_uframe();
+      end
+      if (model_sleeps) sleep_cycles += 32'(quiet_cycles != 0);
+      if (dma_stop) paused = 1'b1;
+      if (qh_read) fetched(qh_read_addr);
+      if (payload_read) payload_reads++;
+    end
+  end
+
   logic        fail_accesses = 1'b0;  // the test makes accesses to memory fail
   int unsigned completed = 0;
   int unsigned halts = 0;
   int unsigned starts = 0;
   int unsigned transactions = 0;
-  int unsigned last_q = 0;
 
   task automatic answer(xact_flags_t flags, logic [3:0] pid, logic [10:0] len);
     repeat ($urandom_range(20)) @(negedge clk);
@@ -419,16 +553,16 @@ module usb_ehci_async_tb;
     xrsp       = '1;
   endtask
 
-  // Whether any other queue head has something to do
-  function automatic logic others_wait(int unsigned q);
-    for (int unsigned i = 0; i < num_qhs; i++) begin
-      if (i != q && advance(i)) return 1'b1;
-    end
-    return 1'b0;
-  endfunction
-
   // How often each token has had each identifier as its answer, among the failures
   int unsigned answers [4][16];
+
+  task automatic serve_nak(int unsigned q);
+    logic [15:0] o;
+    o = widx(qh_addr(q));
+    if (want[o + 1][31:28] != '0) nak_cnt--;
+    write_nak(q);
+    if (want[o + 6][9:8] == QtdPidOut) want[o + 6][0] = 1'b1;
+  endtask
 
   // All the ways not to succeed
   task automatic serve_error(int unsigned q, qtd_token_t t, int unsigned expect_len,
@@ -458,7 +592,7 @@ module usb_ehci_async_tb;
       4, 7, 8: begin
         if (is_in) pid = 1'($urandom) ? PidAck : PidNyet;
         else if (t.pid == QtdPidSetup && 1'($urandom)) pid = 1'($urandom) ? PidNak : PidNyet;
-        else if (1'($urandom)) pid = PidMData;
+        else if (1'($urandom)) pid = ((t.pid == QtdPidOut) && t.ping) ? PidNyet : PidMData;
         fail(q, 1'b0, 1'b0);
       end
       5: begin
@@ -484,6 +618,7 @@ module usb_ehci_async_tb;
           fail(q, 1'b0, 1'b0);
         end else begin
           pid = PidNak;
+          serve_nak(q);
         end
       end
     endcase
@@ -497,23 +632,28 @@ module usb_ehci_async_tb;
     logic [15:0] o;
     qtd_token_t  t;
     xact_flags_t flags;
-    logic        has_work, unused_t;
+    logic        ping, nyet, unused_t;
+    xact_kind_e  kind;
     int unsigned starts_seen;
     starts_seen = starts;
     q = 32'(r.addr) - 1;
     check(q < num_qhs && r.endp == 4'(q + 3), "address and endpoint");
-    has_work = advance(q);
-    check(has_work, "a transaction for a queue with something to do");
-    check(q != last_q || !others_wait(q), "one transaction in each pass");
-    last_q     = q;
+    check(q == fetched_q && want_xact, "a transaction for the queue head just read");
+    want_xact  = 1'b0;
     o          = widx(qh_addr(q));
     t          = want[o + 6];
     unused_t   = ^t;
     max_packet = 32'(want[o + 1][26:16]);
     if (max_packet > 1024) max_packet = 1024;
     expect_len = 32'(t.total) < max_packet ? 32'(t.total) : max_packet;
-    check(r.kind == (t.pid == QtdPidOut ? XactOut : t.pid == QtdPidIn ? XactIn : XactSetup) &&
-          r.data1 == t.data1 && 32'(r.len) == (t.pid == QtdPidIn ? max_packet : expect_len) &&
+    ping       = (t.pid == QtdPidOut) && t.ping;
+    unique case (t.pid)
+      QtdPidOut: kind = ping ? XactPing : XactOut;
+      QtdPidIn:  kind = XactIn;
+      default:   kind = XactSetup;
+    endcase
+    check(r.kind == kind && r.data1 == t.data1 &&
+          32'(r.len) == (t.pid == QtdPidIn ? max_packet : expect_len) &&
           !r.iso && !r.low_on_full && !r.split.en, "the request");
     flags = '0;
     // Now and then it doesn't fit into the microframe, and the same request must come in the next.
@@ -524,20 +664,31 @@ module usb_ehci_async_tb;
         @(negedge clk);
         check(!xreq_valid || starts != starts_seen, "it waits for the next microframe");
       end
-      uframe = 1'b1;
-      @(negedge clk);
-      uframe = 1'b0;
-      last_q = MaxQhs;
+      if (starts == starts_seen) want_xact = 1'b1;
+      pulse_uframe();
       while (!xreq_valid) @(negedge clk);
       check(xreq == r || starts != starts_seen, "the same request again");
       return;
     end
     transactions++;
+    if ($urandom_range(3) == 0) pulse_uframe();
+    model_reclamation = 1'b1;
+    if ($urandom_range(4) == 0 && t.pid != QtdPidSetup) begin
+      serve_nak(q);
+      answer(flags, PidNak, 0);
+      return;
+    end
     if ($urandom_range(5) == 0) begin
       serve_error(q, t, expect_len, max_packet);
       return;
     end
-    if (t.pid == QtdPidIn) begin
+    if (ping) begin
+      check(payload_reads == 0, "no payload for a PING");
+      pings++;
+      want[o + 6][0] = 1'b0;
+      write_nak(q);
+      answer(flags, PidAck, 0);
+    end else if (t.pid == QtdPidIn) begin
       for (int unsigned i = 0; i < 1024; i++) begin
         // Also where the packet doesn't reach
         usb_we    = 1'b1;
@@ -550,11 +701,12 @@ module usb_ehci_async_tb;
       usb_we = 1'b0;
       if ($urandom_range(9) == 0) begin
         // The one before again: our ACK was lost.
+        write_nak(q);
         answer(flags, t.data1 ? PidData0 : PidData1, 11'($urandom_range(expect_len)));
-        // The overlay is written all the same if its qTD is new.
+        // The overlay is written all the same if its qTD or its NAK counter is new.
         for (int unsigned i = 0; i < 3000 && u_mem.mem[o + 6] != want[o + 6]; i++) @(negedge clk);
         check(fail_accesses || (u_mem.mem[o + 3] == want[o + 3] && u_mem.mem[o + 6] == want[o + 6]),
-              "a new qTD");
+              "what is new in the overlay");
       end else begin
         n = ($urandom_range(7) == 0) ? $urandom_range(expect_len) : expect_len;
         for (int unsigned i = 0; i < n; i++) begin
@@ -569,10 +721,15 @@ module usb_ehci_async_tb;
         usb_raddr = {r.slot, 10'(i)};
         @(negedge clk);
         a = payload_addr(q, i);
-        check(usb_rdata == want[widx(a)][8*a[1:0]+:8], $sformatf("payload byte %0d", i));
+        if (usb_rdata != want[widx(a)][8*a[1:0]+:8]) begin
+          check(1'b0, $sformatf("payload byte %0d", i));
+        end
       end
       progress(q, expect_len, 1'b0);
-      answer(flags, (t.pid == QtdPidOut && 1'($urandom)) ? PidNyet : PidAck, 0);
+      nyet = (t.pid == QtdPidOut) && 1'($urandom);
+      if (nyet) want[o + 6][0] = 1'b1;
+      if (nyet && !want[o + 6][7]) want[widx(want[o + 3]) + 2][0] = 1'b1;
+      answer(flags, nyet ? PidNyet : PidAck, 0);
     end
   endtask
 
@@ -597,18 +754,24 @@ module usb_ehci_async_tb;
   //////////////
 
   task automatic start();
-    addr_first = 27'(Base >> 5) + 27'(2 * $urandom_range(num_qhs - 1));
+    int unsigned q;
+    do q = $urandom_range(num_qhs - 1); while (!linked[q]);
+    addr_first = 27'(qh_addr(q) >> 5);
     addr_set   = 1'b1;
     @(negedge clk);
     addr_set = 1'b0;
     enable   = 1'b1;
     starts++;
-    last_q   = MaxQhs;  // none yet
+    next_link    = {addr_first, 5'd0};
+    old_link     = next_link;
+    want_xact    = 1'b0;
+    model_sleeps = 1'b1;
+    start_event();
   endtask
 
   function automatic logic all_done();
     for (int unsigned i = 0; i < num_qhs; i++) begin
-      if (advance(i)) return 1'b0;
+      if (has_work(i)) return 1'b0;
     end
     return 1'b1;
   endfunction
@@ -636,8 +799,52 @@ module usb_ehci_async_tb;
 
   task automatic compare(string what);
     for (int unsigned i = 0; i < Words; i++) begin
-      check(u_mem.mem[i] == want[i], $sformatf("%s: 0x%x has 0x%x, not 0x%x", what,
-                                               Base + 32'(4 * i), u_mem.mem[i], want[i]));
+      if (u_mem.mem[i] != want[i]) begin
+        check(1'b0, $sformatf("%s: 0x%x has 0x%x, not 0x%x", what, Base + 32'(4 * i),
+                              u_mem.mem[i], want[i]));
+      end
+    end
+  endtask
+
+  // Takes a queue head out of the list, as software does it: after the answer to the doorbell its
+  // memory is used for something else.
+  int unsigned doorbells = 0;
+  task automatic test_unlink();
+    int unsigned q, before_q, reads_then, reads_soon;
+    logic [31:0] link;
+    // Half of the time while the head is being read, with a pointer that may be old
+    if (1'($urandom)) begin
+      reads_then = head_reads;
+      while (head_reads == reads_then) @(negedge clk);
+      repeat ($urandom_range(20)) @(negedge clk);
+    end
+    q = $urandom_range(num_qhs - 1);
+    if (q != 0 && linked[q]) begin
+      before_q = q - 1;
+      while (!linked[before_q]) before_q--;
+      link = want[widx(qh_addr(q))];
+      want[widx(qh_addr(before_q))]      = link;
+      u_mem.mem[widx(qh_addr(before_q))] = link;
+      if (fetched_q == before_q && !model_sleeps) next_link = {link[31:5], 5'd0};
+    end else begin
+      q = MaxQhs;
+    end
+    reads_then = head_reads;
+    ring       = 1'b1;
+    @(negedge clk);
+    ring = 1'b0;
+    // The engine may have looked for it just before it reads the head.
+    repeat (4) @(negedge clk);
+    reads_soon = head_reads;
+    while (doorbell && head_reads - reads_soon < 2) @(negedge clk);
+    check(!doorbell && (!active || head_reads != reads_then), "after the head was read again");
+    doorbells++;
+    if (q != MaxQhs) begin
+      linked[q] = 1'b0;
+      for (int unsigned i = 0; i < 12; i++) begin
+        want[widx(qh_addr(q)) + 16'(i)]      = $urandom;
+        u_mem.mem[widx(qh_addr(q)) + 16'(i)] = want[widx(qh_addr(q)) + 16'(i)];
+      end
     end
   endtask
 
@@ -656,8 +863,7 @@ module usb_ehci_async_tb;
   task automatic test_dma_error(logic only_writes);
     int unsigned count;
     // One with enough to do
-    do build(); while (num_qhs < 4 || !advance(0) || !advance(1));
-    for (int unsigned i = 0; i < Words; i++) want[i] = u_mem.mem[i];
+    do build(); while (num_qhs < 4 || !has_work(0) || !has_work(1));
     start();
     repeat ($urandom_range(only_writes ? 100 : 3000)) @(negedge clk);
     // The next access fails, or the next write.
@@ -702,10 +908,16 @@ module usb_ehci_async_tb;
       repeat (5) begin
         repeat ($urandom_range(1000)) @(negedge clk);
         test_pause();
+        if ($urandom_range(3) == 0) test_unlink();
       end
       wait_done();
       stop();
       compare($sformatf("list %0d", i));
+      ring = 1'b1;
+      @(negedge clk);
+      ring = 1'b0;
+      repeat (3) @(negedge clk);
+      check(!doorbell, "the doorbell without the schedule");
       check(usbints == want_usbints && usberrints == want_usberrints,
             $sformatf("%0d and %0d interrupts, not %0d and %0d", usbints, usberrints, want_usbints,
                       want_usberrints));
@@ -716,6 +928,8 @@ module usb_ehci_async_tb;
           answers[QtdPidOut][PidMData] != 0 && answers[QtdPidOut][PidData0] != 0 &&
           answers[QtdPidIn][PidAck] != 0 && answers[QtdPidIn][PidNyet] != 0,
           "each answer that doesn't belong");
+    check(sleeps > 200 && pings > 100 && doorbells > 100,
+          $sformatf("%0d sleeps, %0d PINGs, %0d doorbells", sleeps, pings, doorbells));
     fail_accesses = 1'b1;
     for (int unsigned i = 0; i < 60; i++) test_dma_error(i[0]);
     check(mem_errors == 0, "no rule of TL-UL broken");

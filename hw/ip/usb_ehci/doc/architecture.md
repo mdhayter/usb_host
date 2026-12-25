@@ -261,7 +261,7 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
 - **FSTNs (section 4.12.2.2):** used only to save the place in a frame's periodic list for split interrupt transactions that span a frame boundary.
   Linux's EHCI driver does not create them; they are supported last (phase d).
 - **The async advance doorbell (section 4.8.2):** `USBCMD.IAAD` asks the engine to tell software when it no longer holds a pointer to any QH it read before the doorbell.
-  The engine sets `USBSTS.IAA` at the end of the next asynchronous walk that started after the doorbell.
+  The engine answers, and `USBSTS.IAA` follows, when it has read the head of the list (the queue head with `H` set) after the doorbell: the head stays in the list, so no pointer to a removed queue head is left.
 
 ### The asynchronous engine
 
@@ -276,6 +276,11 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
   A STALL halts the queue at once, and so does babble, which is a packet longer than the endpoint's packet size or than the bytes left.
   An IN with the wrong data toggle is one that the controller has already, so it is dropped.
 - **Interrupts** are reported after the write-backs they are about.
+- **Reclamation (section 4.8.3):** a pass from the head of the list to the head again without any transaction ends the walk.
+  The engine then sleeps for `AsyncSleepCycles` cycles, 10 us by default, or until the next microframe, whichever comes first, and starts again.
+- **NAKs (section 4.9):** each NAK counts down `NakCnt`, and at 0 the queue head is passed over until the counters are loaded from `RL` again, in the first full pass after a microframe or a sleep.
+  They also start from `RL` again whenever the transfer goes on, which EHCI recommends only for a NYET.
+- **PING (section 4.11):** after a NAK, a NYET or an error for an OUT, the engine asks with a PING, for which it fetches no payload, before it sends the next one.
 - **The wire and memory take turns:** nothing overlaps yet, so bulk throughput depends on the memory's latency and stays well below what high speed allows.
   Fetching the next payload while a transaction is on the wire is a later improvement; the packet buffer has the slots for it.
 

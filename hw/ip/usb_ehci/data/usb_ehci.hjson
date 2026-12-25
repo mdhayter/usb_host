@@ -80,6 +80,16 @@
       local:   "false",
       expose:  "true"
     },
+    { name:    "AsyncSleepCycles",
+      desc:    '''
+               How many cycles of clk_i the walk of the asynchronous schedule rests when it has found nothing to do, before it looks again in the same microframe.
+               EHCI 1.0 section 4.8.4 suggests 10 us, which the default is at 50 MHz.
+               ''',
+      type:    "int",
+      default: "500",
+      local:   "false",
+      expose:  "true"
+    },
     { name:    "DmaMaxReqs",
       desc:    '''
                Most DMA accesses outstanding on the dma port, reads and writes.
