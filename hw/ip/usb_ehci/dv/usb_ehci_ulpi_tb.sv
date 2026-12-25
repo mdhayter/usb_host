@@ -2,57 +2,53 @@
 // Licensed under the Apache License, Version 2.0, see LICENSE for details.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Compares usb_ehci_ulpi with the module it was rewritten from, the imported ulpi_link (run.sh).
-// Both get the same random requests and a PHY that takes and gives back the bus, accepts and stalls
-// at random: from one that hardly ever interrupts to one that always does, and one that stops
-// answering. Every output must be equal in every cycle outside reset. The reset of the original
-// leaves some registers as they are, where ours clears all of them: at the end of each reset the
-// test gives the original its power-up values.
+// Test of the UTMI+ to ULPI adapter with a ULPI PHY and a device behind it (run.sh). The test is
+// the UTMI+ client. It checks that:
+// - the PHY's registers follow the control signals, from the start and before each packet;
+// - packets arrive whole in both directions at every speed, with other registers read and written
+//   at the same time and a PHY that takes the bus at random;
+// - two packets of the host at high speed have the gap that USB asks for;
+// - a packet that the PHY breaks off, or never takes, is reported, and the next one arrives.
 // Prints PASS or FAIL.
 
 module usb_ehci_ulpi_tb;
+  import usb_ehci_pkg::*;
 
-  localparam int unsigned NumCycles = 4_000_000;
+  localparam int unsigned NumPackets = 60;
+  // A register that the adapter leaves alone
+  localparam logic [5:0] ScratchReg = 6'h16;
 
-  // A state of the original
-  localparam logic [2:0] RefReadWait = 3'd5;
-
-  logic       clk;
-  // verilator lint_off SYNCASYNCNET
-  logic       rst_n = 1'b0;  // asynchronous in ours, synchronous in the reference
-  // verilator lint_on SYNCASYNCNET
-  logic       ulpi_dir = 1'b0;
-  logic       ulpi_nxt = 1'b0;
-  logic [7:0] ulpi_data = '0;
-  logic       reg_req = 1'b0;
-  logic       reg_we = 1'b0;
-  logic [5:0] reg_addr = '0;
-  logic [7:0] reg_wdata = '0;
-  logic       tx_valid = 1'b0;
-  logic [7:0] tx_data = '0;
-  logic       tx_last = 1'b0;
-
-  typedef struct packed {
-    logic [7:0]  ulpi_data;
-    logic        ulpi_data_oe;
-    logic        ulpi_stp;
-    logic        reg_done;
-    logic [7:0]  reg_rdata;
-    logic        tx_ack;
-    logic        tx_done;
-    logic        tx_abort;
-    logic [7:0]  rx_cmd;
-    logic        rx_cmd_valid;
-    logic        rx_active;
-    logic [7:0]  rx_data;
-    logic        rx_valid;
-    logic        rx_end;
-    logic        rx_err;
-    logic        busy;
-    logic [15:0] dbg;
-  } outputs_t;
-
-  outputs_t ours, reference;
+  logic        clk;
+  logic        rst_n = 1'b0;
+  utmi_req_t   req, phy_req;
+  utmi_rsp_t   rsp, phy_rsp;
+  logic        tx_lost;
+  logic        reg_req = 1'b0;
+  logic        reg_we = 1'b0;
+  logic [5:0]  reg_addr = '0;
+  logic [7:0]  reg_wdata = '0;
+  logic        reg_done;
+  logic [7:0]  reg_rdata;
+  logic        dir, nxt, stp, link_oe;
+  logic [7:0]  link_data, phy_data;
+  logic        noise = 1'b0;
+  logic        break_packet = 1'b0;
+  logic        dead = 1'b0;
+  logic        attach = 1'b0;
+  logic        stall = 1'b0;
+  usb_speed_e  speed = SpeedFull;
+  logic        host_busy, host_pkt, dev_busy, high_speed;
+  logic        dev_send = 1'b0;
+  logic        dev_err = 1'b0;
+  int unsigned host_len, host_gap, resets, keep_alives, broken_rules;
+  int unsigned phy_resets, rx_cmds, interrupted, bus_errors;
+  int unsigned dev_len = 0;
+  int unsigned errors = 0;
+  int unsigned lost;
+  int unsigned lost_before = 0;
+  int unsigned accesses = 0;
+  logic        access_en = 1'b0;
+  logic [7:0]  bytes [1100];  // the last packet given to the adapter
 
   initial begin
     clk = 1'b0;
@@ -62,174 +58,394 @@ module usb_ehci_ulpi_tb;
   usb_ehci_ulpi u_dut (
     .clk_i         (clk),
     .rst_ni        (rst_n),
-    .ulpi_dir_i    (ulpi_dir),
-    .ulpi_nxt_i    (ulpi_nxt),
-    .ulpi_data_i   (ulpi_data),
-    .ulpi_data_o   (ours.ulpi_data),
-    .ulpi_data_oe_o(ours.ulpi_data_oe),
-    .ulpi_stp_o    (ours.ulpi_stp),
+    .utmi_req_i    (req),
+    .utmi_rsp_o    (rsp),
+    .tx_lost_o     (tx_lost),
     .reg_req_i     (reg_req),
     .reg_we_i      (reg_we),
     .reg_addr_i    (reg_addr),
     .reg_wdata_i   (reg_wdata),
-    .reg_done_o    (ours.reg_done),
-    .reg_rdata_o   (ours.reg_rdata),
-    .tx_valid_i    (tx_valid),
-    .tx_data_i     (tx_data),
-    .tx_last_i     (tx_last),
-    .tx_ack_o      (ours.tx_ack),
-    .tx_done_o     (ours.tx_done),
-    .tx_abort_o    (ours.tx_abort),
-    .rx_cmd_o      (ours.rx_cmd),
-    .rx_cmd_valid_o(ours.rx_cmd_valid),
-    .rx_active_o   (ours.rx_active),
-    .rx_data_o     (ours.rx_data),
-    .rx_valid_o    (ours.rx_valid),
-    .rx_end_o      (ours.rx_end),
-    .rx_err_o      (ours.rx_err),
-    .busy_o        (ours.busy),
-    .dbg_o         (ours.dbg)
+    .reg_done_o    (reg_done),
+    .reg_rdata_o   (reg_rdata),
+    .ulpi_dir_i    (dir),
+    .ulpi_nxt_i    (nxt),
+    .ulpi_data_i   (phy_data),
+    .ulpi_data_o   (link_data),
+    .ulpi_data_oe_o(link_oe),
+    .ulpi_stp_o    (stp)
   );
 
-  ulpi_link u_reference (
-    .clk        (clk),
-    .rst        (!rst_n),
-    .dir_i      (ulpi_dir),
-    .nxt_i      (ulpi_nxt),
-    .data_i     (ulpi_data),
-    .data_o     (reference.ulpi_data),
-    .data_oe    (reference.ulpi_data_oe),
-    .stp_o      (reference.ulpi_stp),
-    .reg_req    (reg_req),
-    .reg_we     (reg_we),
-    .reg_addr   (reg_addr),
-    .reg_wdata  (reg_wdata),
-    .reg_done   (reference.reg_done),
-    .reg_rdata  (reference.reg_rdata),
-    .tx_valid   (tx_valid),
-    .tx_data    (tx_data),
-    .tx_last    (tx_last),
-    .tx_ack     (reference.tx_ack),
-    .tx_done    (reference.tx_done),
-    .tx_abort   (reference.tx_abort),
-    .rxcmd      (reference.rx_cmd),
-    .rxcmd_valid(reference.rx_cmd_valid),
-    .rx_active  (reference.rx_active),
-    .rx_data    (reference.rx_data),
-    .rx_valid   (reference.rx_valid),
-    .rx_end     (reference.rx_end),
-    .rx_err     (reference.rx_err),
-    .busy       (reference.busy),
-    .dbg        (reference.dbg)
+  usb_ehci_ulpi_phy u_phy (
+    .clk_i         (clk),
+    .rst_ni        (rst_n),
+    .ulpi_dir_o    (dir),
+    .ulpi_nxt_o    (nxt),
+    .ulpi_stp_i    (stp),
+    .ulpi_data_i   (link_data),
+    .ulpi_data_oe_i(link_oe),
+    .ulpi_data_o   (phy_data),
+    .utmi_req_o    (phy_req),
+    .utmi_rsp_i    (always_on ? on_rsp : phy_rsp),
+    .host_busy_i   (host_busy),
+    .noise_i       (noise),
+    .break_i       (break_packet),
+    .dead_i        (dead),
+    .resets_o      (phy_resets),
+    .rx_cmds_o     (rx_cmds),
+    .interrupted_o (interrupted),
+    .errors_o      (bus_errors)
   );
 
-  // The registers that the original's reset leaves as they are and that can be seen before they are
-  // next set, at their power-up values.
-  task automatic power_up_reference();
-    u_reference.data_q      <= '0;
-    u_reference.dir_q       <= 1'b1;
-    u_reference.nxt_q       <= 1'b0;
-    u_reference.dir_qq      <= 1'b1;
-    u_reference.reg_rdata   <= '0;
-    u_reference.rxcmd       <= '0;
-    u_reference.rx_data     <= '0;
-    u_reference.wr_nxt2     <= 1'b0;
-    u_reference.rx_pkts     <= '0;
-    u_reference.rx_active_d <= 1'b0;
+  // The device model has no supply that is always on.
+  logic      always_on = 1'b0;
+  utmi_rsp_t on_rsp;
+  always_comb begin
+    on_rsp            = '0;
+    on_rsp.vbus_valid = 1'b1;
+    on_rsp.line_state = LineStateJ;
+  end
+
+  usb_ehci_utmi_device u_device (
+    .clk_i        (clk),
+    .rst_ni       (rst_n),
+    .utmi_req_i   (phy_req),
+    .utmi_rsp_o   (phy_rsp),
+    .attach_i     (attach),
+    .speed_i      (speed),
+    .stall_i      (stall),
+    .host_busy_o  (host_busy),
+    .host_pkt_o   (host_pkt),
+    .host_len_o   (host_len),
+    .host_gap_o   (host_gap),
+    .dev_send_i   (dev_send),
+    .dev_len_i    (dev_len),
+    .dev_err_i    (dev_err),
+    .dev_busy_o   (dev_busy),
+    .high_speed_o (high_speed),
+    .resets_o     (resets),
+    .keep_alives_o(keep_alives),
+    .errors_o     (broken_rules)
+  );
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) lost <= 0;
+    else if (tx_lost) lost <= lost + 1;
+  end
+
+  task automatic check(logic ok, string what);
+    if (!ok) begin
+      errors++;
+      $display("ERROR: %s (%s)", what, speed.name());
+    end
   endtask
 
-  // True once in n calls on average.
-  function automatic logic one_in(int unsigned n);
-    return $urandom_range(n - 1) == 0;
+  // Whether the PHY's control signals are those that the client asks for
+  function automatic logic controls_match();
+    return phy_req.xcvr_select == req.xcvr_select && phy_req.term_select == req.term_select &&
+           phy_req.op_mode == req.op_mode && phy_req.dp_pulldown == req.dp_pulldown &&
+           phy_req.dm_pulldown == req.dm_pulldown && phy_req.suspend_n == req.suspend_n &&
+           phy_req.drv_vbus == req.drv_vbus && u_phy.regs[UlpiRegOtgCtrl][6] == req.drv_vbus &&
+           u_phy.regs[UlpiRegIfcCtrl] == 8'h08 && u_phy.regs[UlpiRegIntEnRise] == 8'h03 &&
+           u_phy.regs[UlpiRegIntEnFall] == 8'h03;
   endfunction
 
-  initial begin
-    int unsigned errors, compared, resets;
-    int unsigned reads, writes, packets, interrupted, given_up, received, rx_errors, read_retries;
-    int unsigned take_in, give_in;  // mean cycles until the PHY takes the bus, and gives it back
-    int unsigned stall_in;          // NXT is low once in this many cycles
-    int unsigned last_in;           // mean length of a packet
-    int unsigned dead_left;         // cycles that the PHY still answers nothing
-    logic was_rst_n;
-    logic [2:0] last_state;
+  // Gap after the last packet on the line
+  task automatic wait_gap();
+    while (host_busy || dev_busy) @(negedge clk);
+    if (req.xcvr_select == XcvrHigh) repeat (20) @(negedge clk);
+    else if (req.xcvr_select == XcvrFull) repeat (15) @(negedge clk);
+    else repeat (100) @(negedge clk);
+  endtask
 
-    for (int unsigned cycle = 0; cycle < NumCycles; cycle++) begin
+  // Gives a packet of n random bytes after the identifier pid to the adapter.
+  task automatic give_packet(pid_e pid, int unsigned n);
+    logic taken;
+    bytes[0] = pid_byte(pid);
+    for (int unsigned i = 1; i <= n; i++) bytes[i] = 8'($urandom);
+    @(negedge clk);
+    req.tx_valid = 1'b1;
+    for (int unsigned i = 0; i <= n; ) begin
+      req.tx_data = bytes[i];
+      #1;
+      taken = rsp.tx_ready;
       @(negedge clk);
-      // Every 2000 cycles another kind of traffic
-      if (cycle % 2000 == 0) begin
-        take_in   = 1 << $urandom_range(9, 1);
-        give_in   = 1 << $urandom_range(5, 0);
-        stall_in  = $urandom_range(6, 2);
-        last_in   = 1 << $urandom_range(6, 0);
-        dead_left = one_in(8) ? 2000 : 0;
-      end
-      was_rst_n = rst_n;
-      rst_n = (cycle >= 4) && !(rst_n ? one_in(10_000) : one_in(2));
-      if (rst_n && !was_rst_n) power_up_reference();
+      if (taken) i++;
+    end
+    req.tx_valid = 1'b0;
+  endtask
 
-      reg_req   = one_in(40);
-      reg_we    = one_in(2);
-      reg_addr  = 6'($urandom);
-      reg_wdata = 8'($urandom);
-      tx_valid  = one_in(3);
-      tx_data   = 8'($urandom);
-      tx_last   = one_in(last_in);
-
-      if (dead_left != 0) begin
-        dead_left--;
-        ulpi_dir = 1'b0;
-        ulpi_nxt = one_in(300);
-      end else begin
-        if (ulpi_dir) begin
-          ulpi_dir = !one_in(give_in);
-        end else if (u_reference.st == RefReadWait) begin
-          ulpi_dir = one_in(8);  // the answer to a read
-        end else begin
-          ulpi_dir = one_in(take_in);
+  task automatic host_send(pid_e pid, int unsigned n);
+    logic       seen, matched, started;
+    seen    = 1'b0;
+    matched = 1'b0;
+    started = 1'b0;
+    fork
+      give_packet(pid, n);
+      while (!seen) begin
+        @(negedge clk);
+        if (host_busy && !started) begin
+          started = 1'b1;
+          matched = controls_match();
         end
-        ulpi_nxt = !one_in(stall_in);
-        if (u_reference.st == RefReadWait) ulpi_nxt = one_in(6);
+        seen = host_pkt || (started && !host_busy);
       end
-      ulpi_data = 8'($urandom);
+    join
+    check(matched, "the controls are written before the packet");
+    if (req.xcvr_select == XcvrLow && pid == PidSof) return;
+    check(host_len == n + 1, $sformatf("host packet of %0d bytes has %0d", n + 1, host_len));
+    for (int unsigned i = 0; i <= n; i++) begin
+      if (u_device.host_data[i] != bytes[i]) begin
+        check(1'b0, $sformatf("byte %0d of the host's packet", i));
+        break;
+      end
+    end
+  endtask
 
-      // Let the outputs follow the inputs, and compare before the rising edge.
-      #4;
-      if (!rst_n) begin
-        resets++;
-      end else begin
-        compared++;
-        if (ours != reference) begin
-          errors++;
-          if (errors <= 10) begin
-            $display("ERROR: cycle %0d: outputs %p", cycle, ours);
-            $display("  expected %p", reference);
-          end
-        end
-        if (reference.reg_done && u_reference.reg_pend_we) writes++;
-        if (reference.reg_done && !u_reference.reg_pend_we) reads++;
-        if (reference.tx_done) packets++;
-        if (reference.tx_abort && reference.ulpi_stp) given_up++;
-        if (reference.tx_abort && !reference.ulpi_stp) interrupted++;
-        if (reference.rx_end) received++;
-        if (reference.rx_end && reference.rx_err) rx_errors++;
-        if (last_state == RefReadWait && u_reference.st == 3'd0 && !reference.reg_done) begin
-          read_retries++;
+  // An ACK, and after it at once a data packet of n bytes
+  task automatic host_send_two(int unsigned n);
+    fork
+      begin
+        give_packet(PidAck, 0);
+        give_packet(PidData0, n);
+      end
+      begin
+        while (!host_pkt) @(negedge clk);
+        check(host_len == 1 && u_device.host_data[0] == pid_byte(PidAck), "the first of two");
+        @(negedge clk);
+        while (!host_pkt) @(negedge clk);
+        check(host_len == n + 1, $sformatf("the second of two has %0d bytes", host_len));
+        for (int unsigned i = 0; i <= n; i++) begin
+          check(u_device.host_data[i] == bytes[i], "a byte of the second of two");
         end
       end
-      last_state = u_reference.st;
+    join
+    check(host_gap >= 11 && host_gap <= 40, $sformatf("gap of %0d cycles", host_gap));
+  endtask
+
+  // The device sends n random bytes, with or without a receive error.
+  task automatic device_send(int unsigned n, logic err);
+    int unsigned got, idle;
+    logic        saw_err, active;
+    got     = 0;
+    idle    = 0;
+    saw_err = 1'b0;
+    active  = 1'b0;
+    for (int unsigned i = 0; i < n; i++) u_device.dev_data[i] = 8'($urandom);
+    dev_len  = n;
+    dev_err  = err;
+    dev_send = 1'b1;
+    @(negedge clk);
+    dev_send = 1'b0;
+    // Until rx_active has been low for a while after the packet
+    while (idle < 8) begin
+      idle = (dev_busy || rsp.rx_active) ? 0 : idle + 1;
+      if (rsp.rx_active && !active) check(got == 0, "one packet, not two");
+      active = rsp.rx_active;
+      if (rsp.rx_valid) begin
+        check(rsp.rx_active && rsp.rx_data == u_device.dev_data[got],
+              $sformatf("byte %0d received: 0x%02x", got, rsp.rx_data));
+        got++;
+      end
+      saw_err |= rsp.rx_error;
+      @(negedge clk);
+    end
+    check(got == n && saw_err == err,
+          $sformatf("device packet of %0d bytes, error %0d: %0d, %0d", n, err, got, saw_err));
+  endtask
+
+  // A bus reset. A device that chirps gets four pairs of K and J.
+  task automatic bus_reset();
+    logic        taken;
+    int unsigned resets_before;
+    resets_before   = resets;
+    req.xcvr_select = XcvrHigh;
+    req.term_select = 1'b0;
+    req.op_mode     = OpModeRaw;
+    repeat (300) @(negedge clk);
+    if (speed == SpeedHigh) begin
+      check(rsp.line_state == LineStateK, "the device's chirp shows");
+      while (rsp.line_state == LineStateK) @(negedge clk);
+      req.tx_valid = 1'b1;
+      for (int unsigned i = 0; i < 24_000; ) begin
+        req.tx_data = ((i / 3000) % 2 == 1) ? 8'hff : 8'h00;
+        #1;
+        taken = rsp.tx_ready;
+        @(negedge clk);
+        if (taken) i++;
+      end
+      req.tx_valid = 1'b0;
+      repeat (10) @(negedge clk);
+      check(u_device.kj_pairs == 4 && u_device.kj_min == 3000 && u_device.kj_max == 3000,
+            $sformatf("the host's chirps: %0d pairs, %0d to %0d cycles", u_device.kj_pairs,
+                      u_device.kj_min, u_device.kj_max));
+    end
+    repeat (100) @(negedge clk);
+    req.op_mode = OpModeNormal;
+    if (speed != SpeedHigh) begin
+      req.xcvr_select = (speed == SpeedLow) ? XcvrLow : XcvrFull;
+      req.term_select = 1'b1;
+    end
+    repeat (100) @(negedge clk);
+    check(resets == resets_before + 1, "one reset");
+    check(controls_match() && high_speed == (speed == SpeedHigh), "speed after the reset");
+    check(rsp.line_state == phy_rsp.line_state, "line state after the reset");
+  endtask
+
+  // Other register accesses, while the rest goes on
+  initial begin
+    logic [7:0] value;
+    forever begin
+      repeat ($urandom_range(100, 1)) @(negedge clk);
+      if (access_en) begin
+        value     = 8'($urandom);
+        reg_addr  = ScratchReg;
+        reg_wdata = value;
+        for (int unsigned write = 2; write > 0; write--) begin
+          reg_we  = (write == 2);
+          reg_req = 1'b1;
+          @(negedge clk);
+          reg_req = 1'b0;
+          while (!reg_done) @(negedge clk);
+          accesses++;
+        end
+        check(reg_rdata == value, "a register reads back what was written");
+      end
+    end
+  end
+
+  logic unused_bits;
+  assign unused_bits = ^{rsp.serial_rx_dp, rsp.serial_rx_dm, rsp.serial_rx_d};
+
+  initial begin
+    usb_speed_e  speeds [3];
+    int unsigned max_len [3];
+    speeds  = '{SpeedFull, SpeedLow, SpeedHigh};
+    max_len = '{66, 10, 1026};  // after the identifier
+    req             = '0;
+    req.xcvr_select = XcvrFull;
+    req.term_select = 1'b1;
+    req.suspend_n   = 1'b1;
+    req.dp_pulldown = 1'b1;
+    req.dm_pulldown = 1'b1;
+    // A device that is there from the start, and a supply that is always on: the PHY reports them
+    // once, after its reset.
+    always_on = 1'b1;
+    repeat (5) @(negedge clk);
+    rst_n = 1'b1;
+    repeat (300) begin
+      @(negedge clk);
+      check(!rsp.rx_active && !rsp.rx_valid, "nothing received during the PHY's reset");
+      check(!rsp.host_disconnect &&
+            {rsp.vbus_valid, rsp.line_state} inside {{1'b0, LineStateSe0}, {1'b1, LineStateJ}},
+            "the bus during the PHY's reset is not interpreted");
+    end
+    check(rsp.vbus_valid && rsp.line_state == LineStateJ, "a device from before the PHY's reset");
+    always_on = 1'b0;
+    repeat (50) @(negedge clk);
+    check(phy_resets == 1, "the PHY is reset once");
+    check(controls_match(), "the controls at the start");
+    // A signal that changes while the last change is being written
+    repeat (200) begin
+      req.dp_pulldown = !req.dp_pulldown;
+      repeat ($urandom_range(4, 1)) @(negedge clk);
+      req.dp_pulldown = !req.dp_pulldown;
+      repeat (30) @(negedge clk);
+      check(controls_match(), "the controls after two quick changes");
+    end
+    check(!rsp.vbus_valid, "VBUS off");
+    req.drv_vbus = 1'b1;
+    repeat (200) @(negedge clk);
+    check(controls_match() && rsp.vbus_valid, "VBUS on");
+
+    foreach (speeds[s]) begin
+      speed           = speeds[s];
+      req.xcvr_select = XcvrFull;
+      req.term_select = 1'b1;
+      stall           = 1'b0;
+      attach          = 1'b1;
+      repeat (50) @(negedge clk);
+      check(rsp.line_state == (speed == SpeedLow ? LineStateK : LineStateJ), "pull-up");
+      bus_reset();
+      for (int unsigned i = 0; i < NumPackets; i++) begin
+        stall     = i[0];
+        noise     = (i >= NumPackets / 3);
+        access_en = (i >= 2 * NumPackets / 3);
+        wait_gap();
+        host_send(PidData0, $urandom_range(max_len[s]));
+        wait_gap();
+        if (speed == SpeedFull && i % 4 == 3) begin
+          // A low-speed packet behind a full-speed hub, and back
+          req.xcvr_select = XcvrLowOnFull;
+          host_send(PidData0, $urandom_range(8));
+          wait_gap();
+          req.xcvr_select = XcvrFull;
+          host_send(PidSof, 2);
+          wait_gap();
+        end
+        device_send($urandom_range(max_len[s] + 1, 1), i % 8 == 7);
+      end
+      access_en = 1'b0;
+      noise     = 1'b0;
+      wait_gap();
+      if (speed == SpeedLow) begin
+        host_send(PidSof, 0);
+        check(keep_alives == 1, "keep-alive");
+      end
+      check(lost == lost_before, "no packet lost");
+      if (speed == SpeedHigh) begin
+        // The client leaves no gap, and the first packet has one byte: the adapter keeps the gap.
+        noise = 1'b1;
+        repeat (100) begin
+          wait_gap();
+          host_send_two($urandom_range(20));
+        end
+        noise = 1'b0;
+      end
+
+      // The PHY breaks off a packet, and then takes none.
+      wait_gap();
+      fork
+        give_packet(PidData0, 8);
+        begin
+          while (!host_busy) @(negedge clk);
+          while (!nxt) @(negedge clk);
+          repeat (4) @(negedge clk);
+          break_packet = 1'b1;
+          @(negedge clk);
+          break_packet = 1'b0;
+        end
+      join
+      repeat (10) @(negedge clk);
+      check(lost == lost_before + 1, "a broken packet is reported");
+      while (host_busy) @(negedge clk);
+      wait_gap();
+      host_send(PidData0, 8);
+      wait_gap();
+      dead = 1'b1;
+      give_packet(PidData0, 8);
+      repeat (10) @(negedge clk);
+      check(lost == lost_before + 2, "a packet that is not taken is reported");
+      dead = 1'b0;
+      repeat (10) @(negedge clk);
+      host_send(PidData0, 8);
+      wait_gap();
+      lost_before = lost;
+
+      attach = 1'b0;
+      repeat (50) @(negedge clk);
+      if (speed == SpeedHigh) begin
+        check(!rsp.host_disconnect, "no disconnect before an SOF");
+        host_send(PidSof, 2);
+        repeat (20) @(negedge clk);
+        check(rsp.host_disconnect, "disconnect in the SOF");
+      end
+      check(rsp.line_state == LineStateSe0, "detached");
     end
 
-    $display("%0d cycles compared, %0d in reset", compared, resets);
-    $display("registers: %0d reads, %0d writes, %0d reads tried again", reads, writes,
-             read_retries);
-    $display("packets: %0d sent, %0d interrupted, %0d given up; %0d received, %0d with an error",
-             packets, interrupted, given_up, received, rx_errors);
-    // The comparison is worth something only if all of this happened, many times.
-    if (resets < 100 || reads < 100 || writes < 100 || read_retries < 100 || packets < 100 ||
-        interrupted < 100 || given_up < 100 || received < 100 || rx_errors < 100) begin
-      $display("ERROR: the inputs did not exercise the module");
-      errors++;
-    end
+    $display("%0d RX CMDs, %0d TXCMDs interrupted, %0d register accesses", rx_cmds, interrupted,
+             accesses);
+    check(interrupted > 50 && accesses > 100, "the test exercises the adapter");
+    check(broken_rules == 0 && bus_errors == 0, "no rule broken");
     if (errors == 0) $display("PASS usb_ehci_ulpi_tb");
     else $display("FAIL usb_ehci_ulpi_tb: %0d errors", errors);
     $finish;

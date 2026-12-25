@@ -354,10 +354,22 @@ The root-port transaction translator uses the parallel modes only, so it has no 
 
 ## PHY adapter
 
-`usb_ehci_ulpi` (planned) converts one port's UTMI+ interface to ULPI 1.1 for an external PHY such as the TUSB1210 or USB3300.
+`usb_ehci_ulpi` converts one port's UTMI+ interface to ULPI 1.1 for an external PHY such as the TUSB1210 or USB3300.
 It is instantiated at the chip level, next to the pads, because ULPI's output timing (data changes on the clock edge after `NXT`) is a pad-level concern.
 It keeps the PHY's registers in step with the UTMI+ control signals (`XcvrSelect`, `TermSelect`, `OpMode`, the pull-downs, `DrvVbus`) by ULPI register writes, and reports `LineState`, `HostDisconnect` and `VbusValid` from RX CMDs.
 Its starting point is the imported `ulpi_link.v`, which already handles register access, TXCMD transmission and RX CMDs for the USB3300.
+It has all three speeds and the low-speed packets on a full-speed bus (`XcvrSelect` 3); the serial mode and the exit from low power mode are not there yet.
+
+- **Order:** a change of a control signal is written before any packet that starts in the same cycle or later.
+  The controller can change `XcvrSelect` and send at once, and needs no report that the write is done; with a native UTMI+ PHY the same sequence works too.
+- **Start:** after its reset the adapter resets the PHY through Function Control, as ULPI 1.1 section 3.5 asks, and then writes every register it owns once.
+  The RX CMD that the PHY sends right after that reset is its only report of a device and a VBUS that were there before, so the adapter takes it.
+  Its own reset must be active while the PHY is in reset or without power, because the PHY then forgets its registers.
+- **Packets that the PHY interrupts:** a TXCMD that loses against an RX CMD is sent again, and the controller sees only a wait.
+  A packet that the PHY breaks off later, or never takes, cannot be saved, and UTMI+ has no signal for it: the adapter drops the rest and pulses `tx_lost_o`.
+  To the device it is a broken packet, and the transaction ends in a timeout like any other error on the wire.
+- **Gaps between packets** are the link's: it knows the speed, and a UTMI+ PHY needs them too.
+  The adapter adds one rule of ULPI: at high speed at least 19 cycles from `STP` to the next TXCMD, because the client can't see when a packet of one byte has really been sent.
 
 Timing on the Genesys 2's TUSB1210 pins was checked with a place-and-route of the imported `ulpi_link.v` (Vivado 2026.1, xc7k325t, the PHY's data-mode timing: outputs 1.2–5 ns after its clock, inputs 6 ns setup and 0 ns hold).
 It meets timing with margin, and fixes three things for the adapter and its chip-level constraints:
@@ -402,7 +414,7 @@ The controller uses UTMI+ because its logic only sets wires and reads `LineState
 Boards use ULPI because the PHYs on them (TUSB1210, USB3300, USB3320) are all ULPI, and the wider interface would gain nothing there: both run 480 Mbit/s, and ULPI meets timing on the Genesys 2.
 
 Through the adapter, a change of a UTMI+ control signal takes effect a few cycles later than with a native UTMI+ PHY, and later still if the PHY is busy receiving.
-The controller therefore waits for the effect it needs (a line state, or the adapter reporting a write done), and never assumes that a setting applies in the next cycle.
+The controller therefore waits for the effect it needs (a line state, or the adapter reporting a write done), and never assumes that a setting applies in the next cycle, except to a packet sent after it (see [PHY adapter](#phy-adapter)).
 The controller uses the 8-bit, 60 MHz form of UTMI+; a PHY macro offering only the 16-bit, 30 MHz form would need a width converter in front of it.
 
 ### PHY register access
@@ -530,7 +542,7 @@ The plan for each file:
 
 | Imported file | Becomes | Changes beyond restyling |
 |---------------|---------|--------------------------|
-| `ulpi_link.v` | `usb_ehci_ulpi` (rewritten; to be the PHY adapter) | UTMI+ on its client side instead of the packet ports; full- and low-speed parallel modes; serial mode with `Companion`; the TUSB1210's differences as parameters, with the USB3300 kept working |
+| `ulpi_link.v` | `usb_ehci_ulpi`, the PHY adapter | UTMI+ on its client side instead of the packet ports and the full- and low-speed parallel modes (done); serial mode with `Companion`; the TUSB1210's differences as parameters, with the USB3300 kept working |
 | `utmi_host_link.v` | Reference for the link's UTMI+ side | Its USB3300 register emulation is not needed |
 | `usb_hs_chirp.v` | `usb_ehci_chirp` (rewritten), then port control's reset and chirp sequencer | Started by `PORTSC.PR`, timed in hardware rather than armed by software |
 | `usb_sof.v` | `usb_ehci_frame_timer` (rewritten) | Frame number from `FRINDEX`; microframe budget for the scheduler |
@@ -621,6 +633,7 @@ Whether Pavona keeps it is for upstream to decide when `usb_ehci` is offered: ke
   The device and hub models are protocol-level, not electrical, and are reusable for an xHCI front end.
 - **Verilator unit tests:** as `usb_ohci` has, for quick checks of the register interface, DMA and the interrupt on each configuration.
   Those of the link layer (step 3) use one model of a UTMI+ PHY with a high-, full- or low-speed device behind it, `dv/usb_ehci_utmi_device.sv`.
+  `dv/usb_ehci_ulpi_phy.sv` puts a ULPI bus in front of it for the adapter.
 - **FPGA:** Wren and Mocha on the Genesys 2, with high-speed flash drives, hubs, and full- and low-speed keyboards and drives, driven by TinyUSB tests (Wren) and Linux (Mocha).
 
 ## Build plan
