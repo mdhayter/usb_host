@@ -85,6 +85,8 @@ module usb_ehci_core
 
   logic hc_reset, hc_reset_done, run, periodic_en, async_en, doorbell;
   logic halted, uframe, rollover;
+  logic async_active, async_addr_we;
+  logic [31:5] async_addr;
   logic ehci_irq;
 
   usb_ehci_regs #(
@@ -107,12 +109,12 @@ module usb_ehci_core
     .periodic_en_o     (periodic_en),
     .async_en_o        (async_en),
     .doorbell_o        (doorbell),
-    .halted_i          (halted),
+    .halted_i          (halted && !async_active),
     .periodic_active_i (1'b0),
-    .async_active_i    (1'b0),
+    .async_active_i    (async_active),
     .reclamation_i     (1'b0),
-    .async_addr_we_i   (1'b0),
-    .async_addr_i      ('0),
+    .async_addr_we_i   (async_addr_we),
+    .async_addr_i      (async_addr),
     .uframe_i          (uframe),
     .usbint_i          (1'b0),
     .usberrint_i       (1'b0),
@@ -125,7 +127,7 @@ module usb_ehci_core
   );
 
   logic unused_cmd;
-  assign unused_cmd = ^{periodic_en, async_en, doorbell};
+  assign unused_cmd = ^{periodic_en, doorbell};
 
   // Capability registers
   always_comb begin
@@ -140,8 +142,7 @@ module usb_ehci_core
   // Resets //
   ////////////
 
-  logic rst_bus_n, rst_usb_n, usb_active;
-  logic unused_dma_stop;
+  logic rst_bus_n, rst_usb_n, usb_active, dma_stop;
 
   usb_ehci_reset u_reset (
     .clk_i,
@@ -153,7 +154,7 @@ module usb_ehci_core
     .hc_reset_i     (hc_reset),
     .hc_reset_done_o(hc_reset_done),
     .usb_active_o   (usb_active),
-    .dma_stop_o     (unused_dma_stop),
+    .dma_stop_o     (dma_stop),
     .dma_idle_i,
     .rst_bus_no     (rst_bus_n),
     .rst_usb_no     (rst_usb_n)
@@ -163,15 +164,19 @@ module usb_ehci_core
   // Packet buffer and USB side //
   ////////////////////////////////
 
-  // There is no engine yet: nothing asks for transactions, and the port is off.
+  // The port is still off.
   port_state_t port_state;
-  logic        conn_change, xreq_ready, xrsp_valid, slot_valid;
+  logic        conn_change;
+  logic        unused_port;
+  assign unused_port = ^{port_state, conn_change};
+
+  logic        xreq_valid, xreq_ready, xrsp_valid, xrsp_ready;
+  xact_req_t   xreq;
   xact_rsp_t   xrsp;
-  logic [2:0]  slot;
-  logic [31:0] buf_rdata;
-  logic        unused_engine;
-  assign unused_engine = ^{port_state, conn_change, xreq_ready, xrsp_valid, xrsp, slot_valid, slot,
-                           buf_rdata};
+  logic        slot_valid, slot_take, slot_free, buf_we;
+  logic [2:0]  slot, slot_free_idx;
+  logic [10:0] buf_addr;
+  logic [31:0] buf_wdata, buf_rdata;
 
   logic        usb_xreq_valid, usb_xreq_ready, usb_xrsp_valid, usb_xrsp_ready;
   xact_req_t   usb_xreq;
@@ -192,11 +197,11 @@ module usb_ehci_core
     .clk_i,
     .rst_ni            (rst_bus_n),
     .usb_active_i      (usb_active),
-    .xreq_valid_i      (1'b0),
+    .xreq_valid_i      (xreq_valid),
     .xreq_ready_o      (xreq_ready),
-    .xreq_i            ('0),
+    .xreq_i            (xreq),
     .xrsp_valid_o      (xrsp_valid),
-    .xrsp_ready_i      (1'b1),
+    .xrsp_ready_i      (xrsp_ready),
     .xrsp_o            (xrsp),
     .run_i             (run),
     .halted_o          (halted),
@@ -236,13 +241,13 @@ module usb_ehci_core
     .rst_ni         (rst_bus_n),
     .slot_valid_o   (slot_valid),
     .slot_o         (slot),
-    .slot_take_i    (1'b0),
-    .slot_free_i    (1'b0),
-    .slot_free_idx_i('0),
-    .we_i           (1'b0),
-    .addr_i         ('0),
-    .wdata_i        ('0),
-    .wstrb_i        ('0),
+    .slot_take_i    (slot_take),
+    .slot_free_i    (slot_free),
+    .slot_free_idx_i(slot_free_idx),
+    .we_i           (buf_we),
+    .addr_i         (buf_addr),
+    .wdata_i        (buf_wdata),
+    .wstrb_i        ('1),
     .rdata_o        (buf_rdata),
     .clk_usb_i,
     .rst_usb_ni     (rst_usb_n),
@@ -293,18 +298,45 @@ module usb_ehci_core
   assign hw2reg.phy_acc    = '0;
   assign hw2reg.phy_status = '0;
 
-  /////////
-  // DMA //
-  /////////
+  //////////////////////
+  // Schedule and DMA //
+  //////////////////////
 
-  assign dma_req_valid_o = 1'b0;
-  assign dma_req_o       = '0;
-  assign dma_wvalid_o    = 1'b0;
-  assign dma_wdata_o     = '0;
-  assign dma_wstrb_o     = '0;
-
-  logic unused_dma;
-  assign unused_dma = ^{dma_req_ready_i, dma_wready_i, dma_rsp_valid_i, dma_rsp_i};
+  usb_ehci_sched u_sched (
+    .clk_i,
+    .rst_ni         (rst_bus_n),
+    .async_enable_i (run && async_en),
+    .async_active_o (async_active),
+    .uframe_i       (uframe),
+    .async_addr_i   (reg2hw.asynclistaddr.q),
+    .async_addr_we_o(async_addr_we),
+    .async_addr_o   (async_addr),
+    .slot_valid_i   (slot_valid),
+    .slot_i         (slot),
+    .slot_take_o    (slot_take),
+    .slot_free_o    (slot_free),
+    .slot_free_idx_o(slot_free_idx),
+    .buf_we_o       (buf_we),
+    .buf_addr_o     (buf_addr),
+    .buf_wdata_o    (buf_wdata),
+    .buf_rdata_i    (buf_rdata),
+    .xreq_valid_o   (xreq_valid),
+    .xreq_ready_i   (xreq_ready),
+    .xreq_o         (xreq),
+    .xrsp_valid_i   (xrsp_valid),
+    .xrsp_ready_o   (xrsp_ready),
+    .xrsp_i         (xrsp),
+    .dma_stop_i     (dma_stop),
+    .dma_req_valid_o,
+    .dma_req_ready_i,
+    .dma_req_o,
+    .dma_wvalid_o,
+    .dma_wready_i,
+    .dma_wdata_o,
+    .dma_wstrb_o,
+    .dma_rsp_valid_i,
+    .dma_rsp_i
+  );
 
   ////////////
   // Status //

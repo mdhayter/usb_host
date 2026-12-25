@@ -19,6 +19,7 @@ filesets:
       - rtl/usb_ehci_reg_top.sv
       - rtl/usb_ehci.sv
       - rtl/usb_ehci_axi.sv
+      - rtl/usb_ehci_async.sv
       - rtl/usb_ehci_cdc.sv
       - rtl/usb_ehci_core.sv
       - rtl/usb_ehci_desc.sv
@@ -30,8 +31,10 @@ filesets:
       - rtl/usb_ehci_phy_mon.sv
       - rtl/usb_ehci_pktbuf.sv
       - rtl/usb_ehci_port_ctrl.sv
+      - rtl/usb_ehci_qtd.sv
       - rtl/usb_ehci_regs.sv
       - rtl/usb_ehci_reset.sv
+      - rtl/usb_ehci_sched.sv
       - rtl/usb_ehci_state_sync.sv
       - rtl/usb_ehci_ulpi.sv
       - rtl/usb_ehci_usb.sv

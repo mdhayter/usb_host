@@ -240,6 +240,30 @@ package usb_ehci_pkg;
     logic [10:0] len;  // IN: bytes of payload received
   } xact_rsp_t;
 
+  // The token of a qTD, and of the overlay in a queue head (EHCI 1.0 section 3.5.3)
+  typedef struct packed {
+    logic        data1;     // data toggle
+    logic [14:0] total;     // bytes still to transfer
+    logic        ioc;       // interrupt on complete
+    logic [2:0]  c_page;    // which of the buffer pointers is in use
+    logic [1:0]  cerr;      // errors left, 0 for no limit
+    logic [1:0]  pid;       // qtd_pid_e
+    logic        active;
+    logic        halted;
+    logic        buf_err;
+    logic        babble;
+    logic        xact_err;
+    logic        missed;    // missed microframe, for a complete-split
+    logic        split;     // do a complete-split
+    logic        ping;      // at high speed: do a PING
+  } qtd_token_t;
+
+  typedef enum logic [1:0] {
+    QtdPidOut   = 2'd0,
+    QtdPidIn    = 2'd1,
+    QtdPidSetup = 2'd2
+  } qtd_pid_e;
+
   // What a port is told, and what it reports, as levels
   typedef struct packed {
     logic power;  // PORTSC.PP

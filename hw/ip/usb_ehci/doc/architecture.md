@@ -4,7 +4,7 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is not complete: `rtl/` has the link layer for one port, from the transaction engine to the ULPI adapter, the registers and the two DMA back-ends, with nothing between them yet.
+The block is not complete: `rtl/` has all the layers for one port, but of the schedules only the first part of the asynchronous one, and the port can't be switched on yet.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -262,6 +262,17 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
   Linux's EHCI driver does not create them; they are supported last (phase d).
 - **The async advance doorbell (section 4.8.2):** `USBCMD.IAAD` asks the engine to tell software when it no longer holds a pointer to any QH it read before the doorbell.
   The engine sets `USBSTS.IAA` at the end of the next asynchronous walk that started after the doorbell.
+
+### The asynchronous engine
+
+`usb_ehci_async` does one thing after another: it reads a queue head, loads the next qTD if the last one is complete, fetches an OUT's payload, runs one transaction, stores an IN's payload, writes back the overlay, and follows the pointer to the next queue head.
+
+- **One transaction for each queue head in each pass,** as EHCI section 4.10.3.2 asks of a controller without park mode.
+- **Memory changes only after a transaction.**
+  The overlay is written first and the completed qTD's token last, so software that sees the token finds everything else in place.
+- **A transaction that doesn't fit before the next SOF** is offered again in the next microframe, with its payload still in the slot.
+- **The wire and memory take turns:** nothing overlaps yet, so bulk throughput depends on the memory's latency and stays well below what high speed allows.
+  Fetching the next payload while a transaction is on the wire is a later improvement; the packet buffer has the slots for it.
 
 ### Caching
 
