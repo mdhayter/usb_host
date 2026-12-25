@@ -5,7 +5,7 @@ The [theory of operation](theory_of_operation.md) describes the block's behaviou
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
 The block is not complete: `rtl/` runs control and bulk transfers on one port, with devices of every speed on the port and behind hubs, and interrupt transfers with the same devices.
-Isochronous transfers, suspend and the companion are still to come.
+High-speed isochronous transfers run too; those at full speed, suspend and the companion are still to come.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -246,7 +246,8 @@ A periodic transaction runs in its own microframe or not at all.
 Its request has the microframe's number, and the USB side refuses it in another one, because it knows the time exactly and the engine only after a few cycles.
 A walk that the next microframe overtakes ends there, so a list that never ends can't stop the controller, and the asynchronous schedule can still be turned off beside it.
 For interrupt transfers the walk of a microframe can be in that microframe itself, as they may come anywhere in it.
-How far ahead the engine may fetch iTDs and siTDs is the parameter `IsoLead` (1 to 7 microframes, default 1), which `HCCPARAMS.IST` reports: software must not change an isochronous descriptor for a microframe less than `IsoLead` microframes ahead.
+The engine reads an iTD in its own microframe.
+How far ahead a later version may fetch iTDs and siTDs is the parameter `IsoLead` (1 to 7 microframes, default 1), which `HCCPARAMS.IST` reports: software must not change an isochronous descriptor for a microframe less than `IsoLead` microframes ahead.
 A system whose memory is slow to answer the descriptor reads sets it higher; it is a parameter, not a fixed value, because the right lead depends on the system's memory, not on this block.
 
 ### Elements
@@ -257,6 +258,9 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
   The error counter (`CERR`) counts down on transaction errors and halts the queue at zero.
 - **Interrupt QHs (section 4.12):** QHs in the periodic list run in the microframes of their start mask (`S-mask`); split ones run their complete-splits in the microframes of their complete mask (`C-mask`).
 - **iTDs (section 4.7):** high-speed isochronous, up to eight transactions per frame, each of one packet in its microframe (high-bandwidth, `Mult` above 1, is not supported), with per-transaction length and status written back.
+  The status is written after the data is in memory.
+  A transaction that didn't get its time keeps its Active bit, by which the driver sees it.
+  A failed one is not tried again; it has `XactErr` or Babble set, sets `USBERRINT`, and for an IN has a length of 0.
 - **siTDs (section 4.12.3):** full-speed isochronous through a hub's transaction translator, with start- and complete-splits by microframe mask.
 - **FSTNs (section 4.12.2.2):** used only to save the place in a frame's periodic list for split interrupt transactions that span a frame boundary.
   Linux's EHCI driver does not create them.
@@ -303,6 +307,18 @@ It works on one queue head at a time: it reads the queue head, loads the next qT
   - Descriptors go before payload on the DMA port, burst by burst (`usb_ehci_dma_arb`).
 - **Throughput:** `dv/usb_ehci_tb.sv` measures about 37 Mbyte/s for bulk OUT and 32 Mbyte/s for bulk IN, with three queue heads in the list and a 50 MHz TL-UL memory that answers after 5 to 10 cycles.
   High speed allows about 53 Mbyte/s; what is left is mostly the reads of the queue heads between two transactions, which nothing overlaps.
+- **Isochronous packets in a microframe:** nothing overlaps a transaction of an iTD either: its descriptor, payload and status take their time before and after it.
+  Measured in the same test, against what Linux would put into the 100 us of a microframe that it uses for periodic transfers:
+
+  | bytes in a packet | the engine | Linux at most |
+  |---|---|---|
+  | 1024 | 4 | 4 |
+  | 512 | 7 | 9 |
+  | 256 | 12 | 17 |
+  | 128 | 20 | 31 |
+  | 64 | 29 | 52 |
+
+  Only many isochronous endpoints with small packets reach this limit; what doesn't fit is left out, and stays Active.
 
 ### Caching
 

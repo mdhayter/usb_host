@@ -241,6 +241,8 @@ module usb_ehci_tb;
     8'h01, 8'd1, 8'd2, 8'd3, 8'd1};
   localparam logic [3:0] EndpOut = 4'd1;
   localparam logic [3:0] EndpIn = 4'd2;
+  localparam logic [3:0] EndpIsoOut = 4'd3;
+  localparam logic [3:0] EndpIsoIn = 4'd4;
 
   logic        dev_nak = 1'b0;         // some NAKs and NYETs
   logic [6:0]  dev_addr = '0;
@@ -505,6 +507,38 @@ module usb_ehci_tb;
     end
   endtask
 
+  // The isochronous endpoints have packets of any length, which begin with their number.
+  int unsigned iso_ins = 0;
+  int unsigned iso_outs = 0;
+  int unsigned iso_len = 1024;        // of an IN packet
+  logic [7:0]  iso_received [$][$];
+
+  function automatic logic [7:0] iso_byte(int unsigned packet, int unsigned i);
+    return (i == 0) ? 8'(packet) : 8'(packet * 7 + i * 13 + i / 256);
+  endfunction
+
+  // After the token
+  task automatic isochronous(logic is_in);
+    logic [7:0]  bytes [$];
+    logic [15:0] crc;
+    bytes = {};
+    if (is_in) begin
+      for (int unsigned i = 0; i < iso_len; i++) bytes.push_back(iso_byte(iso_ins, i));
+      iso_ins++;
+      send_data(pid_byte(PidData0), bytes);
+    end else begin
+      @(negedge clk_usb);
+      while (!host_pkt) @(negedge clk_usb);
+      crc = '1;
+      for (int unsigned i = 1; i < host_len; i++) crc = crc16_byte(crc, u_device.host_data[i]);
+      check(crc == Crc16Residual && u_device.host_data[0] == pid_byte(PidData0),
+            "an isochronous OUT");
+      for (int unsigned i = 1; i + 2 < host_len; i++) bytes.push_back(u_device.host_data[i]);
+      iso_received.push_back(bytes);
+      iso_outs++;
+    end
+  endtask
+
   // The device. A control transfer's data stage is empty or the device descriptor.
   initial begin
     logic [7:0]  setup [8];
@@ -539,7 +573,10 @@ module usb_ehci_tb;
               u_device.host_data[2][7:3] == crc5_token({endp, dev_addr}), "a token");
         bit_idx = endp;
         toggle  = dev_toggles[bit_idx];
-        if (pid == pid_byte(PidPing)) begin
+        if (endp == EndpIsoOut || endp == EndpIsoIn) begin
+          check(pid == pid_byte((endp == EndpIsoIn) ? PidIn : PidOut), "an isochronous token");
+          isochronous(endp == EndpIsoIn);
+        end else if (pid == pid_byte(PidPing)) begin
           pings++;
           check(endp == EndpOut, "the endpoint of a PING");
           handshake(dev_nak && ($urandom_range(2) == 0) ? PidNak : PidAck);
@@ -620,6 +657,7 @@ module usb_ehci_tb;
   localparam logic [31:0] Requests = Base + 32'h2000;
   localparam logic [31:0] FrameList = Base + 32'h3000;
   localparam logic [31:0] QhInt = Base + 32'hc0;
+  localparam logic [31:0] Itds = Base + 32'h200;
   localparam logic [31:0] OutData = Base + 32'h1_0000;
   localparam logic [31:0] InData = Base + 32'h2_0000;
   localparam logic [31:0] Terminate = 32'h1;
@@ -996,6 +1034,100 @@ module usb_ehci_tb;
     write_reg(USB_EHCI_USBSTS_OFFSET, StsInt);
   endtask
 
+  // An iTD with eight packets of len bytes in one buffer, and the interrupt with the last
+  task automatic write_itd(logic [31:0] itd, logic [31:0] next, logic is_in, logic [31:0] data,
+                           int unsigned len);
+    logic [14:0] first;
+    for (int unsigned i = 0; i < 8; i++) begin
+      first = 15'(data[11:0]) + 15'(i * len);
+      u_mem.mem[index(itd) + 1 + i] = {4'h8, 12'(len), (i == 7), first[14:12], first[11:0]};
+    end
+    for (int unsigned i = 0; i < 7; i++) begin
+      u_mem.mem[index(itd) + 9 + i] = {data[31:12] + 20'(i), 12'h0};
+    end
+    u_mem.mem[index(itd) + 9][11:0]  = {is_in ? EndpIsoIn : EndpIsoOut, 1'b0, dev_addr};
+    u_mem.mem[index(itd) + 10][11:0] = {is_in, 11'd1024};
+    u_mem.mem[index(itd) + 11][1:0]  = 2'd1;
+    u_mem.mem[index(itd)]            = next;
+  endtask
+
+  // Of the iTD with number i: an OUT's or an IN's buffer
+  function automatic logic [31:0] iso_buffer(int unsigned i, int unsigned len);
+    return (i == 0) ? OutData + 32'h7e4 : InData + 32'(i * (8 * len + 13));
+  endfunction
+
+  // One frame with isochronous transfers: count iTDs, the first an OUT and the others INs, linked
+  // two frames ahead, as a driver does. How many of the packets were there?
+  task automatic run_itds(int unsigned count, int unsigned len, output int unsigned done);
+    logic [31:0] frindex, word, a;
+    logic        unused_frindex;
+    int unsigned frame, packet;
+    iso_received = {};
+    iso_ins      = 0;
+    iso_len      = len;
+    read_reg(USB_EHCI_FRINDEX_OFFSET, frindex);
+    unused_frindex = ^frindex;
+    frame          = 32'(frindex[12:3]) + 2;
+    for (int unsigned i = 0; i < count; i++) begin
+      write_itd(Itds + 32'(64 * i), (i + 1 == count) ? Terminate : Itds + 32'(64 * (i + 1)),
+                i != 0, iso_buffer(i, len), len);
+      for (int unsigned b = 0; b < 8 * len; b++) begin
+        a                                     = iso_buffer(i, len) + b;
+        u_mem.mem[16'(index(a))][8*a[1:0]+:8] = 8'($urandom);
+      end
+    end
+    u_mem.mem[index(FrameList) + frame % 1024] = Itds;
+    repeat (UframeCycles * 24) @(negedge clk);
+    u_mem.mem[index(FrameList) + frame % 1024] = Terminate;
+    done   = 0;
+    packet = 0;
+    for (int unsigned u = 0; u < 8; u++) begin
+      for (int unsigned i = 0; i < count; i++) begin
+        word = u_mem.mem[index(Itds + 32'(64 * i)) + 1 + u];
+        if (word[31]) continue;
+        done++;
+        check(word[31:16] == 16'(len), $sformatf("iTD %0d, microframe %0d: 0x%x", i, u, word));
+        for (int unsigned b = 0; b < len; b++) begin
+          a = iso_buffer(i, len) + 32'(u * len) + b;
+          if (u_mem.mem[16'(index(a))][8*a[1:0]+:8] !=
+              ((i == 0) ? iso_received[u][b] : iso_byte(packet, b))) begin
+            check(1'b0, $sformatf("iTD %0d, microframe %0d, byte %0d", i, u, b));
+            break;
+          end
+        end
+        if (i != 0) packet++;
+      end
+    end
+  endtask
+
+  localparam int unsigned IsoCounts [5] = '{4, 9, 17, 31, 52};
+  localparam int unsigned IsoDone [5] = '{32, 52, 90, 144, 208};
+
+  // Isochronous endpoints at high speed, beside bulk and control transfers
+  task automatic test_itds();
+    int unsigned done;
+    for (int unsigned i = 0; i < 1024; i++) u_mem.mem[index(FrameList) + i] = Terminate;
+    write_reg(USB_EHCI_PERIODICLISTBASE_OFFSET, FrameList);
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync | CmdPeriodic);
+    wait_schedules(2'b11);
+    for (int unsigned len = 1; len <= 1024; len = (len < 700) ? 3 * len + 40 : len + 200) begin
+      run_itds(3, (len > 1024) ? 1024 : len, done);
+      check(done == 24, $sformatf("%0d of 24 packets of %0d bytes", done, len));
+    end
+    wait_irq(StsInt, 100, "the iTDs' interrupt");
+    // As many as Linux would put into 100 us of a microframe
+    foreach (IsoCounts[i]) begin
+      run_itds(IsoCounts[i], 1024 >> i, done);
+      $display("isochronous packets of %0d bytes: %0d of %0d in 8 microframes", 1024 >> i, done,
+               8 * IsoCounts[i]);
+      check(done >= IsoDone[i], "enough isochronous packets in a microframe");
+    end
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync);
+    wait_schedules(2'b10);
+    write_reg(USB_EHCI_USBSTS_OFFSET, StsInt);
+    repeat (10) @(negedge clk);
+  endtask
+
   // An interrupt endpoint of a full- or low-speed device in every frame, beside control transfers:
   // some whole packets and a short one
   task automatic test_split_interrupt(usb_speed_e eps, logic [13:0] hub);
@@ -1243,6 +1375,7 @@ module usb_ehci_tb;
     control(64'h0012_0000_0100_0680, 18, 0);
 
     test_interrupt();
+    test_itds();
     test_hub();
     write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun);
     test_babble();
