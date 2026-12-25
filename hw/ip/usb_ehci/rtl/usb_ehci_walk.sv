@@ -30,6 +30,11 @@
 // For an interrupt endpoint each split has its microframes, in the S-mask and the C-mask (section
 // 4.12.2). A complete-split that was left out may have lost data. Then the transfer halts if it is
 // an IN, and an OUT starts again at its next S-mask microframe.
+//
+// The complete-splits of a transaction that began late in a frame can be in microframes 0 and 1 of
+// the next one, whose list may not have the queue head. Software then puts an FSTN there, with a
+// pointer into the list of the frame before (section 4.12.2.2). In these two microframes the engine
+// goes that way for the complete-splits, and at the next FSTN without such a pointer it comes back.
 
 `include "prim_assert.sv"
 
@@ -136,7 +141,8 @@ module usb_ehci_walk
     StOff,       // the asynchronous schedule is off
     StSleep,
     StReadList,  // the periodic schedule: the entry in the frame list
-    StReadLink,  // the pointer of an element that isn't a queue head
+    StReadLink,  // the pointers of an element that isn't a queue head
+    StFollow,    // which of them is the way?
     StLink,      // where the pointer leads
     StReadQh,
     StCheckQh,   // is there something to do for it?
@@ -156,8 +162,12 @@ module usb_ehci_walk
     StError      // a DMA access failed, which stops the controller
   } state_e;
 
-  // Types of element, in the pointers of the periodic schedule. The others are iTD, siTD and FSTN.
-  localparam logic [1:0] TypeQh = 2'd1;
+  // Types of element, in the pointers of the periodic schedule. The others are iTD and siTD.
+  localparam logic [1:0] TypeQh   = 2'd1;
+  localparam logic [1:0] TypeFstn = 2'd3;
+  // The words of an FSTN
+  localparam logic [3:0] FstnNormal = 4'd0;
+  localparam logic [3:0] FstnBack   = 4'd1;
 
   state_e            state_q, state_d;
   logic              due_q, due_d;            // periodic work of a new microframe
@@ -166,6 +176,8 @@ module usb_ehci_walk
   logic              async_on_q, async_on_d;
   logic [12:0]       frindex_q, frindex_d;    // of the periodic walk
   logic [31:0]       link_q, link_d;          // to the element of it that is read
+  logic              recovery_q, recovery_d;  // in the list of the frame before,
+  logic [31:0]       saved_q, saved_d;        // and this is the way back
   logic [11:0][31:0] qh_q, qh_d;
   logic              new_q, new_d;          // the overlay has a qTD that the one in memory hasn't
   logic              reloaded_q, reloaded_d;  // it has another NAK counter than the one in memory
@@ -381,7 +393,10 @@ module usb_ehci_walk
     desc_wword_o = qh_q[write_first + desc_wword_idx_i];
     unique case (state_q)
       StReadList: desc_req_o.addr = {list_base_i, frindex_q[12:3]};
-      StReadLink: desc_req_o.addr = {link_q[31:5], 3'd0};
+      StReadLink: begin
+        desc_req_o.addr = {link_q[31:5], 3'd0};
+        desc_req_o.len  = (link_q[2:1] == TypeFstn) ? FstnBack : FstnNormal;
+      end
       StReadQh: begin
         desc_req_o.addr = {qh_addr, 3'd0};
         desc_req_o.len  = QhWords - 4'd1;
@@ -436,11 +451,14 @@ module usb_ehci_walk
 
   // What to do with a periodic queue head in this microframe. It moves on to the next qTD only if
   // it is to have a transaction (EHCI 1.0 sections 4.12.2.4 and 4.12.2.5).
-  logic runs, lost, in_order;
+  logic runs, lost, in_order, skip;
   logic [7:0] uframe_before;
   assign uframe_before = {uframe_bit[0], uframe_bit[7:1]};
   assign in_order      = (frame_tag == frame) && (c_prog & uframe_bit) == '0 &&
                          (c_mask & uframe_before & ~c_prog) == '0;
+  // In the list of the frame before only complete-splits run. What is wrong in a microframe that
+  // is for a start-split too is seen on the normal way.
+  assign skip = recovery_q && !(token.active && complete && !s_mask[uframe]);
   always_comb begin
     runs = 1'b1;
     lost = 1'b0;
@@ -471,6 +489,8 @@ module usb_ehci_walk
     async_on_d      = async_on_q;
     frindex_d       = frindex_q;
     link_d          = link_q;
+    recovery_d      = recovery_q;
+    saved_d         = saved_q;
     qh_d            = qh_q;
     new_d           = new_q;
     reloaded_d      = reloaded_q;
@@ -540,7 +560,8 @@ module usb_ehci_walk
         end
       end
 
-      StReadList, StReadLink: begin
+      StReadList: begin
+        recovery_d = 1'b0;
         // The periodic schedule may take all the time. The asynchronous one can end here too.
         if (!enable_i && !moving_q) begin
           async_on_d      = 1'b0;
@@ -554,6 +575,30 @@ module usb_ehci_walk
         end
         if (desc_done_i) begin
           state_d = desc_err_i ? StError : StLink;
+        end
+      end
+
+      StReadLink: begin
+        if (desc_rword_we_i) begin
+          qh_d[desc_rword_idx_i] = desc_rword_i;
+        end
+        if (desc_done_i) begin
+          state_d = desc_err_i ? StError : StFollow;
+        end
+      end
+
+      StFollow: begin
+        link_d  = qh_q[FstnNormal];
+        state_d = StLink;
+        if (link_q[2:1] == TypeFstn && uframe <= 3'd1) begin
+          if (qh_q[FstnBack][0]) begin
+            recovery_d = 1'b0;
+            link_d     = recovery_q ? saved_q : qh_q[FstnNormal];
+          end else if (!recovery_q) begin
+            recovery_d = 1'b1;
+            saved_d    = qh_q[FstnNormal];
+            link_d     = qh_q[FstnBack];
+          end
         end
       end
 
@@ -620,7 +665,7 @@ module usb_ehci_walk
             sleep_d     = SleepWidth'(SleepCycles);
             doorbell_d  = 1'b0;
             state_d     = StSleep;
-          end else if (eps == 2'd3 || token.halted) begin
+          end else if (eps == 2'd3 || token.halted || (per_q && skip)) begin
             state_d = StNext;
           end else if (inactivate && !(token.active && complete)) begin
             qh_d[WordToken][7] = 1'b0;
@@ -879,6 +924,8 @@ module usb_ehci_walk
       async_on_q    <= 1'b0;
       frindex_q     <= '0;
       link_q        <= '0;
+      recovery_q    <= 1'b0;
+      saved_q       <= '0;
       qh_q          <= '0;
       new_q         <= 1'b0;
       reloaded_q    <= 1'b0;
@@ -911,6 +958,8 @@ module usb_ehci_walk
       async_on_q    <= async_on_d;
       frindex_q     <= frindex_d;
       link_q        <= link_d;
+      recovery_q    <= recovery_d;
+      saved_q       <= saved_d;
       qh_q          <= qh_d;
       new_q         <= new_d;
       reloaded_q    <= reloaded_d;

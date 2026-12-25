@@ -259,7 +259,7 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
 - **iTDs (section 4.7):** high-speed isochronous, up to eight transactions per frame, each of one packet in its microframe (high-bandwidth, `Mult` above 1, is not supported), with per-transaction length and status written back.
 - **siTDs (section 4.12.3):** full-speed isochronous through a hub's transaction translator, with start- and complete-splits by microframe mask.
 - **FSTNs (section 4.12.2.2):** used only to save the place in a frame's periodic list for split interrupt transactions that span a frame boundary.
-  Linux's EHCI driver does not create them; they are supported last (phase d).
+  Linux's EHCI driver does not create them.
 - **The async advance doorbell (section 4.8.2):** `USBCMD.IAAD` asks the engine to tell software when it no longer holds a pointer to any QH it read before the doorbell.
   The engine answers, and `USBSTS.IAA` follows, when it has read the head of the list (the queue head with `H` set) after the doorbell: the head stays in the list, so no pointer to a removed queue head is left.
 
@@ -293,6 +293,9 @@ It works on one queue head at a time: it reads the queue head, loads the next qT
   - A complete-split that was left out, because the controller was late, halts an IN, whose data may be lost, and starts an OUT again, both with the Missed Micro-frame bit set.
   - A failed complete-split is sent again at once. If the microframe has no time for it, an IN halts and an OUT starts again.
   - `I` in the queue head stops it before its next start-split, so that software can change the masks.
+- **FSTNs (section 4.12.2.2):** in microframes 0 and 1 the engine follows the back pointer of the first FSTN that has one, and keeps the normal pointer.
+  On that way it runs only complete-splits, and none in a microframe of the queue head's S-mask.
+  The next FSTN without a back pointer brings it back to the pointer it kept; one with a back pointer is passed.
 - **Payload moves beside the transactions.**
   An IN's packet goes to memory while the engine writes back the overlay and runs the next transaction, and while an OUT's packet is on the wire the engine fetches the next one of its qTD.
   - A qTD is written back as complete, or halted, only after all its data is in memory, and a doorbell is answered only then too.

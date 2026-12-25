@@ -18,7 +18,10 @@ module usb_ehci_periodic_tb;
   localparam logic [31:0] Base = 32'h1000_0000;
   localparam int unsigned MaxQhs = 12;
   localparam int unsigned NumQtds = 6;    // for each queue head
-  localparam int unsigned NumLevels = 4;  // of the tree: every 8, 4, 2 frames, and every frame
+  // Of the tree: every 8, 4 and 2 frames, and every frame. The restore FSTN is a level of its own.
+  localparam int unsigned NumLevels = 5;
+  localparam int unsigned LevelRestore = 3;
+  localparam int unsigned LevelAll = 4;
   localparam int unsigned NumOthers = 8;  // elements that are not queue heads
 
   logic        clk;
@@ -252,7 +255,9 @@ module usb_ehci_periodic_tb;
     next_byte += total;
   endtask
 
-  // The pointer to the element with each number: first the queue heads, then the others
+  // The pointer to the element with each number: first the queue heads, then the others, of which
+  // every third is an FSTN
+  localparam int unsigned Restore = MaxQhs + 1;
   function automatic logic [31:0] element(int unsigned e);
     logic [1:0] kind;
     if (e < MaxQhs) return qh_addr(e) | 32'h2;
@@ -266,6 +271,10 @@ module usb_ehci_periodic_tb;
   int unsigned branch [MaxQhs + NumOthers];
   logic        in_tree [MaxQhs + NumOthers];
 
+  function automatic int unsigned period(int unsigned l);
+    return (l >= LevelRestore) ? 1 : 8 >> l;
+  endfunction
+
   // The one after element from in frame, or the first with MaxQhs + NumOthers. The same number
   // means none.
   function automatic int unsigned next_element(int unsigned from, int unsigned frame);
@@ -278,7 +287,7 @@ module usb_ehci_periodic_tb;
     end
     while (l < NumLevels) begin
       while (i < MaxQhs + NumOthers) begin
-        if (in_tree[i] && level[i] == l && branch[i] == frame % (8 >> l)) return i;
+        if (in_tree[i] && level[i] == l && branch[i] == frame % period(l)) return i;
         i++;
       end
       i = 0;
@@ -291,6 +300,22 @@ module usb_ehci_periodic_tb;
     return (e == MaxQhs + NumOthers) ? ($urandom | 32'h1) : element(e);
   endfunction
 
+  // An FSTN with a pointer back to a queue head at full or low speed that is not in every frame, in
+  // a list of the frame after it. Without one the FSTN stays where it is, with no such pointer.
+  task automatic build_save(int unsigned e);
+    int unsigned q;
+    for (int unsigned i = 0; i < 40; i++) begin
+      q = $urandom_range(num_qhs - 1);
+      if (level[q] < LevelRestore && want[widx(qh_addr(q)) + 1][13] == 1'b0) begin
+        level[e]  = $urandom_range(level[q]);
+        branch[e] = (branch[q] + 1 + period(level[q]) * $urandom_range(7)) % period(level[e]);
+        in_tree[e] = 1'b1;
+        want[widx(other_addr(e - MaxQhs)) + 1] = qh_addr(q) | 32'h2;
+        return;
+      end
+    end
+  endtask
+
   task automatic build();
     int unsigned count, max_packet, s_uframe;
     logic [31:0] ep;
@@ -300,8 +325,9 @@ module usb_ehci_periodic_tb;
     num_qhs   = ($urandom_range(3) == 0) ? $urandom_range(3, 1) : MaxQhs;
     next_byte = 32'h3000;
     for (int unsigned e = 0; e < MaxQhs + NumOthers; e++) begin
-      level[e]   = $urandom_range(NumLevels - 1);
-      branch[e]  = $urandom_range((8 >> level[e]) - 1);
+      level[e]   = $urandom_range(LevelRestore);
+      if (level[e] == LevelRestore) level[e] = LevelAll;
+      branch[e]  = $urandom_range(period(level[e]) - 1);
       in_tree[e] = (e < num_qhs) || (e >= MaxQhs && 1'($urandom));
     end
     for (int unsigned q = 0; q < num_qhs; q++) begin
@@ -317,9 +343,9 @@ module usb_ehci_periodic_tb;
       if (1'($urandom)) begin
         ep[13:12]  = 2'($urandom_range(1));
         max_packet = $urandom_range(64, 1);
-        // Most of them are in every frame, as a transaction may end in the next one.
-        if ($urandom_range(3) != 0) level[q] = NumLevels - 1;
-        if (level[q] == NumLevels - 1) branch[q] = 0;
+        // Many of them are in every frame, as a transaction may end in the next one.
+        if (1'($urandom)) level[q] = LevelAll;
+        if (level[q] == LevelAll) branch[q] = 0;
       end
       ep[26:16]  = 11'(max_packet);
       want[o + 1] = ep;
@@ -346,12 +372,22 @@ module usb_ehci_periodic_tb;
       for (int unsigned i = 0; i <= count; i++) build_qtd(q, i, count, pid, max_packet);
     end
     check(next_byte < 4 * Words, "enough memory for the payload");
+    // One FSTN ends the way back, before what is in every frame.
+    for (int unsigned e = MaxQhs; e < MaxQhs + NumOthers; e++) begin
+      want[widx(other_addr(e - MaxQhs)) + 1] = 32'h1;
+      if (e == Restore) begin
+        level[e]   = LevelRestore;
+        branch[e]  = 0;
+        in_tree[e] = 1'b1;
+      end else if (e % 3 == 1) begin
+        build_save(e);
+      end
+    end
     for (int unsigned f = 0; f < 1024; f++) begin
       want[f] = pointer(next_element(MaxQhs + NumOthers, f));
     end
     for (int unsigned e = MaxQhs; e < MaxQhs + NumOthers; e++) begin
-      want[widx(other_addr(e - MaxQhs))]     = pointer(next_element(e, branch[e]));
-      want[widx(other_addr(e - MaxQhs)) + 1] = 32'h1;  // an FSTN's other pointer
+      want[widx(other_addr(e - MaxQhs))] = pointer(next_element(e, branch[e]));
     end
     for (int unsigned q = 0; q < num_qhs; q++) begin
       want[widx(qh_addr(q))] = pointer(next_element(q, branch[q]));
@@ -377,6 +413,8 @@ module usb_ehci_periodic_tb;
   logic        walking = 1'b0;              // its walk has begun
   logic        want_walk = 1'b0;            // it should begin
   logic [12:0] walk_frindex = '0;           // its microframe
+  logic        recovery = 1'b0;             // it is in the list of the frame before
+  logic [31:0] way_back = '0;
   logic        want_xact = 1'b0;            // the last queue head read must have a transaction
   logic        want_retry = 1'b0;           // or the same one again
   logic [31:0] ov [12];                     // the queue head with what the engine loads into it
@@ -388,6 +426,8 @@ module usb_ehci_periodic_tb;
   int unsigned missed_ins = 0;
   int unsigned missed_outs = 0;
   int unsigned inactivated = 0;
+  int unsigned recovered = 0;
+  int unsigned not_there = 0;
   int unsigned usbints, usberrints;
   int unsigned want_usbints = 0;
   int unsigned want_usberrints = 0;
@@ -403,10 +443,42 @@ module usb_ehci_periodic_tb;
 
   // The next queue head in the walk after place, or the number that means none
   function automatic int unsigned next_qh();
-    int unsigned e;
-    e = place;
-    do e = next_element(e, 32'(walk_frindex[12:3])); while (e >= MaxQhs && e < MaxQhs + NumOthers);
-    return e;
+    logic        unused_there;
+    logic [31:0] unused_back;
+    follow(next_qh, unused_there, unused_back);
+  endfunction
+
+  // Follows the pointers as EHCI 1.0 section 4.12.2.2.1 says, to the next queue head and what holds
+  // there.
+  function automatic void follow(output int unsigned q, output logic there,
+                                 output logic [31:0] back);
+    logic [31:0] link, normal, other;
+    logic        unused_link;
+    there = recovery;
+    back  = way_back;
+    link  = want[(place == MaxQhs + NumOthers) ? 16'(walk_frindex[12:3]) : widx(qh_addr(place))];
+    q     = MaxQhs + NumOthers;
+    // Unless the list never ends
+    for (int unsigned i = 0; i < 100; i++) begin
+      if (link[0]) return;
+      if (link[2:1] == 2'd1) begin
+        q = 32'(link[11:6]);
+        return;
+      end
+      unused_link = ^link[4:3];
+      normal = want[widx({link[31:5], 5'd0})];
+      other  = want[widx({link[31:5], 5'd0}) + 1];
+      if (link[2:1] == 2'd3 && walk_frindex[2:0] < 3'd2 && !there && !other[0]) begin
+        there = 1'b1;
+        back  = normal;
+        link  = other;
+      end else if (link[2:1] == 2'd3 && there && other[0]) begin
+        there = 1'b0;
+        link  = back;
+      end else begin
+        link = normal;
+      end
+    end
   endfunction
 
   // The queue head as it must be in memory
@@ -440,8 +512,13 @@ module usb_ehci_periodic_tb;
     logic [31:0] ptr;
     logic [7:0]  s_mask, c_mask, prog;
     logic [2:0]  u, u_before;
-    logic        split, in_order;
-    check(walking && !want_xact && q == next_qh(), $sformatf("queue head %0d after %0d", q, place));
+    logic        split, in_order, there;
+    int unsigned want_q;
+    logic [31:0] back;
+    follow(want_q, there, back);
+    check(walking && !want_xact && q == want_q, $sformatf("queue head %0d after %0d", q, place));
+    recovery   = there;
+    way_back   = back;
     want_retry = 1'b0;
     place      = q;
     u          = walk_frindex[2:0];
@@ -453,6 +530,14 @@ module usb_ehci_periodic_tb;
     c_mask = ov[2][15:8];
     prog   = ov[8][7:0];
     if (ov[1][13:12] == 2'd3 || ov[6][6]) return;
+    if (recovery) begin
+      // Only complete-splits, and not where a start-split should be
+      if (!split || !ov[6][7] || !ov[6][1] || s_mask[u]) begin
+        not_there++;
+        return;
+      end
+      recovered += 32'(c_mask[u]);
+    end
     if (split && ov[1][7] && !(ov[6][7] && ov[6][1])) begin
       if (ov[6][7]) begin
         inactivated++;
@@ -507,6 +592,7 @@ module usb_ehci_periodic_tb;
           // It may still be behind by a microframe.
           want_walk = (walk_frindex != frindex);
           walking   = 1'b1;
+          recovery  = 1'b0;
           want_xact = 1'b0;
           place     = MaxQhs + NumOthers;
         end else if (req.addr >= 30'(qh_addr(0) >> 2) && req.addr < 30'(qh_addr(MaxQhs) >> 2)) begin
@@ -1070,8 +1156,11 @@ module usb_ehci_periodic_tb;
     check(start_splits > 500 && parts > 20 && last_nyets > 2 && retries > 50 && lost_retries > 2 &&
           split_babbles > 2 && missed_ins > 30 && missed_outs > 50 && inactivated > 2 &&
           repeats > 2, "enough splits of each kind");
+    $display("%0d complete-splits in the list of the frame before, %0d other visits there",
+             recovered, not_there);
     $display("%0d last parts, %0d cycles asleep", last_parts, sleeps);
     check(sleeps > 1000, "enough sleep");
+    check(recovered > 10 && not_there > 50, "enough FSTNs");
     $display("%0d qTDs, %0d halts, %0d overruns, %0d with Mult above 1", completed, halts, overruns,
              high_bandwidth);
     check(transactions > 1000 && completed > 300 && halts > 50 && overruns > 100 &&
