@@ -336,10 +336,18 @@ The root-port transaction translator then has a second instance of the transacti
 
 Each port has a state machine following EHCI section 4.2 and USB 2.0 section 11.5: powered off, disconnected, disabled, resetting, enabled, suspended, resuming.
 
-- **Connect:** seen on `LineState` while the port is powered and not enabled; `PORTSC.LS` shows the line so that software can recognise a low-speed device (K) before reset.
-- **Reset:** `PORTSC.PR` drives SE0, and the chirp sequencer (from the imported `usb_hs_chirp.v`) answers a device's chirp K with the host's K-J sequence within 100 us.
-  If the device chirped, the port ends the reset enabled at high speed; if not, it ends enabled at full or low speed for the root-port transaction translator, or, with `Companion`, disabled, and software hands it to the companion.
-- **Disconnect at high speed:** from UTMI+ `HostDisconnect`, which the PHY reports from its envelope detector during SOF EOPs.
+`usb_ehci_port_ctrl` has the states up to enabled; suspend, resume, the test modes and the companion are still to come.
+It drives all of the port's UTMI+ control signals.
+
+- **Connect:** J or K on `LineState` for 2.5 us while the port is powered; `PORTSC.LS` shows the line so that software can recognise a low-speed device (K) before reset.
+- **Reset:** `PORTSC.PR` drives SE0.
+  A K of more than 31 us is the device's chirp, and when it has ended the port sends pairs of K and J, 50 us each, until software clears `PR`; at least three pairs are sent.
+  SE0 for 200 us then ends the reset with the port enabled at high speed.
+  `PR` reads 1 until then, less than 1 ms after software's write (EHCI section 2.3.9 allows 2 ms, and Linux waits 1 ms).
+- **Reset without a chirp:** when software clears `PR`, the port waits for the device's pull-up and is enabled at full or low speed for the root-port transaction translator, or, with `Companion`, disabled, and software hands it to the companion.
+- **Disconnect at high speed:** UTMI+ `HostDisconnect`, which the PHY takes from its envelope detector during SOF EOPs, for two microframes: a single wrong RX CMD, which the imported project saw on the USB3300, must not end a connection.
+- **Disconnect at full and low speed:** SE0 for 2.25 us (USB 2.0 asks for 2 to 2.5 us).
+  When software disables a high-speed port, SE0 counts only after 4 ms, since the device needs 3 ms to go back to its full-speed pull-up.
 - **Suspend and resume:** SOFs stop on a suspended port; resume (K) is driven by `PORTSC.FPR` or detected from the device, and ends with the low-speed EOP that returns the port to high speed.
 - **Test modes:** `PORTSC.PTC` drives the USB 2.0 test patterns.
 
@@ -552,7 +560,7 @@ The plan for each file:
 |---------------|---------|--------------------------|
 | `ulpi_link.v` | `usb_ehci_ulpi`, the PHY adapter | UTMI+ on its client side instead of the packet ports and the full- and low-speed parallel modes (done); serial mode with `Companion`; the TUSB1210's differences as parameters, with the USB3300 kept working |
 | `utmi_host_link.v` | Reference for the link's UTMI+ side | Its USB3300 register emulation is not needed |
-| `usb_hs_chirp.v` | `usb_ehci_chirp` (rewritten), then port control's reset and chirp sequencer | Started by `PORTSC.PR`, timed in hardware rather than armed by software |
+| `usb_hs_chirp.v` | Part of `usb_ehci_port_ctrl` | Started by `PORTSC.PR` and timed in hardware, not armed by software; its times are in cycles, since a PHY can let `NXT` toggle during a chirp (TUSB1210 errata) |
 | `usb_sof.v` | `usb_ehci_frame_timer` | `FRINDEX` and the run and halt of `USBCMD`; the SOF's number one microframe behind it; full-speed SOFs and keep-alives; the time left for the scheduler; an aborted SOF is not sent again |
 | `usb_xact.v` | `usb_ehci_xact` (rewritten), the transaction engine | Requests from the scheduler FIFO, data from the packet buffer slots, no fixed guard window |
 | `usb_tx_mux.v` | Part of `usb_ehci_link` | The link chooses the next source itself, as the choice must not change once the PHY has the first byte |
