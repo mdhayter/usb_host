@@ -2,168 +2,324 @@
 // Licensed under the Apache License, Version 2.0, see LICENSE for details.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Compares usb_ehci_frame_timer with the module it was rewritten from, the imported usb_sof
-// (run.sh). Both get the same random inputs, and every output must be equal in every cycle outside
-// reset. The reset of the original leaves some registers as they are, where ours clears all of
-// them: at the end of each reset the test gives the original its power-up values.
+// Test of usb_ehci_frame_timer (run.sh), with the link and the UTMI+ device model behind it. A
+// reference model of FRINDEX and the SOF's number runs next to it. Checks at each speed: when SOFs
+// arrive at the device and with which number, time_left_o in every cycle, a start from random
+// values of FRINDEX, the halt at the end of a microframe, and SOFs that can't be sent.
 // Prints PASS or FAIL.
 
 module usb_ehci_frame_timer_tb;
+  import usb_ehci_pkg::*;
 
-  localparam int unsigned NumCycles = 3_000_000;
+  localparam int unsigned UframeCycles = 7500;
 
   logic        clk;
-  // verilator lint_off SYNCASYNCNET
-  logic        rst_n = 1'b0;  // asynchronous in ours, synchronous in the reference
-  // verilator lint_on SYNCASYNCNET
-  logic        en = 1'b0;
-  logic        frame_load = 1'b0;
-  logic [10:0] frame_init = '0;
-  logic [15:0] uframe_cycles = 16'd20;
-  logic        tx_ack = 1'b0;
-  logic        tx_done = 1'b0;
-  logic        tx_abort = 1'b0;
-
-  typedef struct packed {
-    logic        tx_valid;
-    logic [7:0]  tx_data;
-    logic        tx_last;
-    logic [10:0] frame;
-    logic [2:0]  uframe;
-    logic        sof_pulse;
-    logic [15:0] uf_timer;
-    logic [15:0] sent;
-    logic [15:0] missed;
-  } outputs_t;
-
-  outputs_t ours, reference;
+  logic        rst_n = 1'b0;
+  logic        run = 1'b0;
+  logic        frindex_we = 1'b0;
+  logic [13:0] frindex_wdata = '0;
+  logic        sof_en = 1'b0;
+  usb_speed_e  speed = SpeedHigh;
+  logic        halted, uframe_start;
+  logic [13:0] frindex;
+  logic [15:0] time_left, missed;
+  logic        tx_valid, tx_last;
+  logic [7:0]  tx_data;
+  logic [2:0]  src_ack, src_done, src_abort;
+  utmi_req_t   ctrl, req;
+  utmi_rsp_t   rsp;
+  logic        attach = 1'b0;
+  logic        block = 1'b0;  // the link takes nothing
+  logic        host_pkt;
+  int unsigned host_len, keep_alives;
+  int unsigned errors = 0;
 
   initial begin
     clk = 1'b0;
     forever #5 clk = !clk;
   end
 
-  usb_ehci_frame_timer u_dut (
-    .clk_i          (clk),
-    .rst_ni         (rst_n),
-    .en_i           (en),
-    .frame_load_i   (frame_load),
-    .frame_init_i   (frame_init),
-    .uframe_cycles_i(uframe_cycles),
-    .tx_valid_o     (ours.tx_valid),
-    .tx_data_o      (ours.tx_data),
-    .tx_last_o      (ours.tx_last),
-    .tx_ack_i       (tx_ack),
-    .tx_done_i      (tx_done),
-    .tx_abort_i     (tx_abort),
-    .frame_o        (ours.frame),
-    .uframe_o       (ours.uframe),
-    .sof_pulse_o    (ours.sof_pulse),
-    .uf_timer_o     (ours.uf_timer),
-    .sent_o         (ours.sent),
-    .missed_o       (ours.missed)
+  usb_ehci_frame_timer dut (
+    .clk_i         (clk),
+    .rst_ni        (rst_n),
+    .run_i         (run),
+    .halted_o      (halted),
+    .frindex_we_i  (frindex_we),
+    .frindex_i     (frindex_wdata),
+    .frindex_o     (frindex),
+    .uframe_start_o(uframe_start),
+    .sof_en_i      (sof_en),
+    .speed_i       (speed),
+    .time_left_o   (time_left),
+    .missed_o      (missed),
+    .tx_valid_o    (tx_valid),
+    .tx_data_o     (tx_data),
+    .tx_last_o     (tx_last),
+    .tx_ack_i      (src_ack[1]),
+    .tx_done_i     (src_done[1]),
+    .tx_abort_i    (src_abort[1])
   );
 
-  usb_sof u_reference (
-    .clk       (clk),
-    .rst       (!rst_n),
-    .en        (en),
-    .frame_load(frame_load),
-    .frame_init(frame_init),
-    .uframe_cyc(uframe_cycles),
-    .tx_valid  (reference.tx_valid),
-    .tx_data   (reference.tx_data),
-    .tx_last   (reference.tx_last),
-    .tx_ack    (tx_ack),
-    .tx_done   (tx_done),
-    .tx_abort  (tx_abort),
-    .frame     (reference.frame),
-    .uframe    (reference.uframe),
-    .sof_pulse (reference.sof_pulse),
-    .uf_timer  (reference.uf_timer),
-    .sent      (reference.sent),
-    .missed    (reference.missed)
+  logic       rx_active, rx_valid, rx_end, rx_err, rx_busy;
+  logic [7:0] rx_data;
+  usb_ehci_link u_link (
+    .clk_i      (clk),
+    .rst_ni     (rst_n),
+    .src_valid_i({1'b0, tx_valid && !block, 1'b0}),
+    .src_data_i ({8'h00, tx_data, 8'h00}),
+    .src_last_i ({1'b0, tx_last, 1'b0}),
+    .src_ack_o  (src_ack),
+    .src_done_o (src_done),
+    .src_abort_o(src_abort),
+    .low_on_full_i(1'b0),
+    .rx_active_o(rx_active),
+    .rx_valid_o (rx_valid),
+    .rx_data_o  (rx_data),
+    .rx_end_o   (rx_end),
+    .rx_err_o   (rx_err),
+    .rx_busy_o  (rx_busy),
+    .utmi_ctrl_i(ctrl),
+    .utmi_req_o (req),
+    .utmi_rsp_i (rsp),
+    .tx_lost_i  (1'b0)
   );
 
-  // The registers that the original's reset leaves as they are, at their power-up values.
-  task automatic power_up_reference();
-    u_reference.frame  <= '0;
-    u_reference.uframe <= '0;
-    u_reference.sent   <= '0;
-    u_reference.missed <= '0;
-    u_reference.en_d   <= 1'b0;
+  always_comb begin
+    ctrl             = '0;
+    ctrl.drv_vbus    = 1'b1;
+    ctrl.xcvr_select = (speed == SpeedHigh) ? XcvrHigh : (speed == SpeedLow) ? XcvrLow : XcvrFull;
+    ctrl.term_select = (speed != SpeedHigh);
+  end
+
+  logic        host_busy, dev_busy, high_speed;
+  int unsigned host_gap, resets, broken_rules;
+  usb_ehci_utmi_device u_device (
+    .clk_i        (clk),
+    .rst_ni       (rst_n),
+    .utmi_req_i   (req),
+    .utmi_rsp_o   (rsp),
+    .attach_i     (attach),
+    .speed_i      (speed),
+    .stall_i      (1'b0),
+    .host_busy_o  (host_busy),
+    .host_pkt_o   (host_pkt),
+    .host_len_o   (host_len),
+    .host_gap_o   (host_gap),
+    .dev_send_i   (1'b0),
+    .dev_len_i    (0),
+    .dev_err_i    (1'b0),
+    .dev_busy_o   (dev_busy),
+    .high_speed_o (high_speed),
+    .resets_o     (resets),
+    .keep_alives_o(keep_alives),
+    .errors_o     (broken_rules)
+  );
+
+  logic unused_bits;
+  assign unused_bits = ^{src_ack[2], src_ack[0], src_done[2], src_done[0], src_abort[2],
+                         src_abort[0], rx_active, rx_valid, rx_data, rx_end, rx_err, rx_busy,
+                         host_busy, dev_busy, high_speed, host_gap, resets};
+
+  task automatic check(logic ok, string what);
+    if (!ok) begin
+      errors++;
+      if (errors < 20) $display("ERROR: %s (%s, FRINDEX 0x%04x)", what, speed.name(), frindex);
+    end
   endtask
 
-  // True once in n calls on average.
-  function automatic logic one_in(int unsigned n);
-    return $urandom_range(n - 1) == 0;
+  /////////////////////
+  // Reference model //
+  /////////////////////
+
+  logic        ref_run = 1'b0;
+  logic [13:0] ref_index = '0;
+  logic [10:0] ref_num = '0;
+  int unsigned ref_cycle = 0;    // in the microframe
+  int unsigned since_sof = 0;    // cycles since the last SOF was due
+  logic        expect_sof = 1'b0;
+  int unsigned sofs = 0;
+  int unsigned sofs_due = 0;
+
+  // Cycles from now to the next microframe, or at full and low speed to the next microframe 1
+  function automatic int unsigned ref_left();
+    int unsigned left;
+    left = UframeCycles - 1 - ref_cycle;
+    if (speed != SpeedHigh && run) left += ((8 - 32'(ref_index[2:0])) % 8) * UframeCycles;
+    return left;
   endfunction
 
-  initial begin
-    int unsigned errors, compared, resets, sofs, resent, missed, frames, full;
-    int unsigned glitch;  // one in this many cycles has a link response out of order
-    logic was_rst_n;
-    logic [10:0] last_frame;
-    logic [15:0] last_missed;
-
-    glitch = 4;
-    for (int unsigned cycle = 0; cycle < NumCycles; cycle++) begin
-      @(negedge clk);
-      // Every 10,000 cycles another kind of traffic: from a link that keeps to the protocol to
-      // random answers, and microframes from shorter than a packet to the real length.
-      if (cycle % 10_000 == 0) begin
-        glitch = 1 << $urandom_range(12, 1);
-        case ($urandom_range(3))
-          0:       uframe_cycles = 16'($urandom_range(20));
-          1:       uframe_cycles = 16'($urandom_range(300, 20));
-          default: uframe_cycles = 16'd7500;
-        endcase
-      end
-      was_rst_n = rst_n;
-      rst_n = (cycle >= 4) && !(rst_n ? one_in(20_000) : one_in(2));
-      if (rst_n && !was_rst_n) power_up_reference();
-
-      en         = en ? !one_in(5000) : one_in(20);
-      frame_load = one_in(3000);
-      frame_init = one_in(4) ? 11'h7ff : 11'($urandom);
-      tx_ack     = (reference.tx_valid && one_in(3)) || one_in(glitch);
-      tx_done    = one_in(6) && ((u_reference.idx == 2'd3) || one_in(glitch));
-      tx_abort   = one_in(40) && ((u_reference.idx != 2'd0) || one_in(glitch));
-
-      // Let the outputs follow the inputs, and compare before the rising edge.
-      #4;
-      if (!rst_n) begin
-        resets++;
-      end else begin
-        compared++;
-        if (ours != reference) begin
-          errors++;
-          if (errors <= 10) begin
-            // The digits are the outputs in the order of outputs_t.
-            $display("ERROR: cycle %0d: outputs 0x%h, expected 0x%h", cycle, ours, reference);
-          end
+  // Between the clock's edges the outputs are settled.
+  initial forever begin
+    @(negedge clk);
+    if (rst_n) begin
+      if (ref_run) begin
+        ref_cycle++;
+        if (ref_cycle == UframeCycles) begin
+          ref_cycle = 0;
+          ref_run   = run;
+          if (ref_index[2:0] == 3'd0) ref_num = ref_index[13:3];
+          ref_index++;
         end
-        if (reference.sof_pulse) sofs++;
-        if (reference.frame != last_frame) frames++;
-        if (u_reference.active && tx_abort && !tx_done && en) resent++;
-        if (reference.missed != last_missed) missed++;
-        if (reference.uf_timer == 16'd7499) full++;
       end
-      last_frame = reference.frame;
-      last_missed = reference.missed;
+      since_sof++;
+      check(uframe_start == (ref_run && ref_cycle == 0), "start of a microframe");
+      check(halted == !ref_run, "halted");
+      check(frindex == ref_index, "FRINDEX");
+      check(time_left == (ref_run ? 16'(ref_left()) : '0), $sformatf("time left %0d", time_left));
+      if (uframe_start && sof_en && (speed == SpeedHigh || ref_index[2:0] == 3'd1)) begin
+        sofs_due++;
+        since_sof  = 0;
+        expect_sof = 1'b1;
+      end
+      if (host_pkt) begin
+        check(expect_sof && !block, "an SOF only when one is due");
+        check(since_sof < (speed == SpeedHigh ? 30 : 250), "an SOF at once");
+        check(host_len == 3 && u_device.host_data[0] == 8'ha5, "an SOF");
+        check({u_device.host_data[2][2:0], u_device.host_data[1]} == ref_num,
+              $sformatf("SOF number 0x%03x, not 0x%03x",
+                        {u_device.host_data[2][2:0], u_device.host_data[1]}, ref_num));
+        check(u_device.host_data[2][7:3] == crc5_token(ref_num), "CRC5");
+        expect_sof = 1'b0;
+        sofs++;
+      end
+      // The start of a run is seen here in the next cycle.
+      if (!ref_run && run) begin
+        ref_run   = 1'b1;
+        ref_cycle = '1;  // to 0 in the next cycle
+      end
     end
+  end
 
-    $display("%0d cycles compared, %0d in reset; %0d SOFs, %0d sent again, %0d missed",
-             compared, resets, sofs, resent, missed);
-    $display("%0d frame numbers, %0d microframes of 7500 cycles", frames, full);
-    // The comparison is worth something only if all of this happened, many times.
-    if (resets < 100 || sofs < 1000 || resent < 100 || missed < 100 || frames < 1000 ||
-        full < 50) begin
-      $display("ERROR: the inputs did not exercise the module");
-      errors++;
+  //////////
+  // Test //
+  //////////
+
+  task automatic start_at(logic [13:0] index);
+    @(negedge clk);
+    #1;
+    check(halted, "halted before a write");
+    frindex_we    = 1'b1;
+    frindex_wdata = index;
+    ref_index     = index;
+    ref_num       = index[13:3];
+    // The write takes effect at the next edge.
+    @(posedge clk);
+    #1;
+    frindex_we = 1'b0;
+    run        = 1'b1;
+  endtask
+
+  task automatic stop();
+    repeat ($urandom_range(UframeCycles - 1)) @(negedge clk);
+    #1;
+    run = 1'b0;
+    repeat (UframeCycles + 5) @(negedge clk);
+    check(halted, "halted after a stop");
+  endtask
+
+  task automatic run_uframes(int unsigned n);
+    repeat (n * UframeCycles) @(negedge clk);
+    #1;
+  endtask
+
+  initial begin
+    int unsigned sofs_before, missed_before, ka_before;
+    u_device.dev_data[0] = '0;  // the device sends nothing
+    repeat (5) @(negedge clk);
+    check(halted && !tx_valid && time_left == '0, "the state after reset");
+    rst_n = 1'b1;
+    repeat (200) @(negedge clk);
+    // Without an enabled port
+    start_at(14'h0007);
+    run_uframes(3);
+    stop();
+    check(sofs == 0, "no SOF without an enabled port");
+
+    // High speed: every microframe
+    sof_en = 1'b1;
+    for (int unsigned i = 0; i < 6; i++) begin
+      start_at(i == 0 ? 14'h3ffb : i == 1 ? 14'h1ff9 : 14'($urandom));
+      run_uframes(i < 2 ? 20 : 10);
+      stop();
     end
-    if (errors == 0) $display("PASS usb_ehci_frame_timer_tb");
-    else $display("FAIL usb_ehci_frame_timer_tb: %0d errors", errors);
+    check(sofs == sofs_due && missed == '0, "every SOF at high speed");
+
+    // The link takes nothing for a while.
+    start_at(14'h0100);
+    run_uframes(2);
+    missed_before = 32'(missed);
+    @(posedge uframe_start);
+    #1 block = 1'b1;
+    run_uframes(3);
+    repeat (10) @(negedge clk);
+    expect_sof = 1'b0;
+    check(32'(missed) - missed_before == 3, "SOFs missed while the last is not sent");
+    block       = 1'b0;
+    sofs_before = sofs;
+    expect_sof  = 1'b1;
+    since_sof   = 0;
+    run_uframes(2);
+    repeat (50) @(negedge clk);
+    check(sofs - sofs_before == 3, "SOFs again");
+    stop();
+
+    // A write while it runs is not taken.
+    start_at(14'h0200);
+    run_uframes(1);
+    repeat (100) @(negedge clk);
+    #1 frindex_we = 1'b1;
+    frindex_wdata = 14'h1234;
+    @(negedge clk);
+    #1 frindex_we = 1'b0;
+    run_uframes(1);
+    stop();
+
+    // Full speed: in microframe 1
+    speed  = SpeedFull;
+    attach = 1'b1;
+    repeat (300) @(negedge clk);
+    missed_before = 32'(missed);
+    sofs          = 0;
+    sofs_due      = 0;
+    start_at(14'h3ffa);
+    run_uframes(20);
+    stop();
+    start_at(14'h0141);
+    run_uframes(17);
+    stop();
+    check(sofs == sofs_due && sofs == 5 && 32'(missed) == missed_before, "every SOF at full speed");
+    // Nothing to end the SOF: it is aborted.
+    attach = 1'b0;
+    start_at(14'h0141);
+    run_uframes(7);
+    check(32'(missed) == missed_before + 1, "an SOF without a device is missed");
+    stop();
+    expect_sof = 1'b0;
+
+    // Low speed: a keep-alive in microframe 1
+    speed    = SpeedLow;
+    attach   = 1'b1;
+    sofs     = 0;
+    sofs_due = 0;
+    repeat (300) @(negedge clk);
+    ka_before = keep_alives;
+    start_at(14'h0040);
+    run_uframes(20);
+    stop();
+    check(sofs == 0 && sofs_due == 3 && keep_alives - ka_before == 3, "every keep-alive");
+    check(broken_rules == 0, "no broken rules");
+
+    if (errors == 0) begin
+      $display("PASS usb_ehci_frame_timer_tb");
+    end else begin
+      $display("FAIL usb_ehci_frame_timer_tb: %0d errors", errors);
+    end
+    $finish;
+  end
+
+  initial begin
+    #50ms;
+    $display("FAIL usb_ehci_frame_timer_tb: timeout");
     $finish;
   end
 

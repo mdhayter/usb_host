@@ -145,7 +145,7 @@ UTMI+ and ULPI pace the bytes at full and low speed with the same handshake as a
 The translator uses USB 2.0's order (section 11.14.2.3): the next pending periodic transaction first, and a control or bulk one if there is none and it fits in what is left of the 1 ms frame.
 
 - **Think time:** the next transaction must start within 8 full-speed bit times (40 cycles of `clk_usb_i`), the value Linux assumes for the root hub when it budgets the frame.
-- **Frame start:** the full-speed SOF goes out at microframe 0, from the same frame timer as `FRINDEX`.
+- **Frame start:** the full-speed SOF goes out where the SOF's number changes, at the start of `FRINDEX` microframe 1, from the same frame timer (see [Link and frame timer](architecture.md#link-and-frame-timer)).
 - **Suspend:** SOFs and keep-alives stop when the port is suspended.
 
 ### The periodic pipeline

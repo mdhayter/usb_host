@@ -147,7 +147,7 @@ Terms that come from USB itself cite the [Universal Serial Bus Specification, re
   A high-speed bus carries an SOF every microframe; the eight SOFs of a frame have the same frame number.
   USB 2.0 lets periodic (isochronous and interrupt) transfers use at most 80% of a microframe, so the rest is always left for control and bulk (USB 2.0 section 5.6.4).
 - **`FRINDEX` (section 2.3.4):** the controller's microframe counter.
-  Bits [2:0] are the microframe within the frame, bits [13:3] the frame number sent in SOFs, and bits [12:3] index the periodic frame list (bits [11:3] or [10:3] for the smaller lists).
+  Bits [2:0] are the microframe within the frame, bits [13:3] the frame number, which SOFs carry from one microframe later, and bits [12:3] index the periodic frame list (bits [11:3] or [10:3] for the smaller lists).
 
 ### Schedules
 
@@ -321,9 +321,10 @@ It shares the transmitter between the chirp, the SOF generator and the transacti
   A line that doesn't get there within 4096 cycles, or is not idle when a packet should start, aborts the packet, so a device that is unplugged can't hold up its source.
 - **Received while sending:** a PHY may return the packet that it sends; the link drops what comes in then.
 
-The frame timer counts microframes (7500 `clk_usb_i` cycles each), generates the SOF token at the start of each one with the frame number from `FRINDEX[13:3]`, and gives the scheduler the time left in the microframe.
+The frame timer counts microframes (7500 `clk_usb_i` cycles each), generates the SOF token at the start of each one, and gives the scheduler the time left before the port's next SOF.
+The frame number in the SOF is not `FRINDEX[13:3]`: it follows it one microframe later, when `FRINDEX[2:0]` goes from 0 to 1 (EHCI sections 2.3.4 and 4.5), so a frame on the bus starts at `FRINDEX` microframe 1.
 It runs whenever the controller runs, so `FRINDEX` advances only then, as EHCI requires.
-On a port with a full-speed device it sends a full-speed SOF once per frame, and with a low-speed device the keep-alive (an EOP), in place of the microframe SOFs.
+On a port with a full-speed device it sends a full-speed SOF once per frame, where the frame number changes, and with a low-speed device the keep-alive (an EOP), in place of the microframe SOFs.
 
 The first version supports one or two ports (`NumPorts`); the registers have room for eight (`MaxPorts`), so more ports need no change to the register map.
 With two ports, each has its own link, PHY interface and frame timer phase, and they share one transaction engine and one packet buffer.
@@ -552,7 +553,7 @@ The plan for each file:
 | `ulpi_link.v` | `usb_ehci_ulpi`, the PHY adapter | UTMI+ on its client side instead of the packet ports and the full- and low-speed parallel modes (done); serial mode with `Companion`; the TUSB1210's differences as parameters, with the USB3300 kept working |
 | `utmi_host_link.v` | Reference for the link's UTMI+ side | Its USB3300 register emulation is not needed |
 | `usb_hs_chirp.v` | `usb_ehci_chirp` (rewritten), then port control's reset and chirp sequencer | Started by `PORTSC.PR`, timed in hardware rather than armed by software |
-| `usb_sof.v` | `usb_ehci_frame_timer` (rewritten) | Frame number from `FRINDEX`; microframe budget for the scheduler |
+| `usb_sof.v` | `usb_ehci_frame_timer` | `FRINDEX` and the run and halt of `USBCMD`; the SOF's number one microframe behind it; full-speed SOFs and keep-alives; the time left for the scheduler; an aborted SOF is not sent again |
 | `usb_xact.v` | `usb_ehci_xact` (rewritten), the transaction engine | Requests from the scheduler FIFO, data from the packet buffer slots, no fixed guard window |
 | `usb_tx_mux.v` | Part of `usb_ehci_link` | The link chooses the next source itself, as the choice must not change once the PHY has the first byte |
 | `usb_xact_arb.v`, `usb_bufs.v`, `usb_bulk_in.v` | Not used | Reference only |

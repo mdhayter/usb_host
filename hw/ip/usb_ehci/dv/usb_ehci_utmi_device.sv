@@ -265,6 +265,9 @@ module usb_ehci_utmi_device
             end
             if (keep_alive) begin
               keep_alives_o <= keep_alives_o + 1;
+              if (tx_len != 1) begin
+                report_error("a keep-alive of more than the identifier");
+              end
             end else begin
               host_pkt_o <= 1'b1;
               host_len_o <= tx_len;

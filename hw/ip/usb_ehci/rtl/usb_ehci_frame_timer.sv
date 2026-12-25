@@ -3,159 +3,209 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Masahiro (https://github.com/masahiro-999).
 //
-// High-speed frame timer: counts microframes and sends one SOF in each (every 125 us).
+// Frame timer: counts microframes in FRINDEX and sends the port's SOFs.
 //
-// An SOF on ULPI is a TXCMD with the SOF's identifier, then the frame number's low byte, then its
-// CRC5 and high bits; the PHY makes the identifier's byte from the TXCMD. The frame number
-// counts USB frames: it advances every 8 microframes (USB 2.0 section 8.4.3.1).
+// A high-speed port has an SOF at the start of each microframe, a full-speed one once a frame, and
+// a low-speed one a keep-alive then. The SOF's number is not FRINDEX[13:3] but follows it by one
+// microframe (EHCI 1.0 sections 2.3.4 and 4.5): it changes when FRINDEX[2:0] goes from 0 to 1, and
+// that is where a frame on the bus starts.
 //
 // Derived from gateware/rtl/usb/usb_sof.v in github.com/elixir-hls/atomvm-tang25k-usb-host at
 // ed95c0125da7 (hw/vendor/elixir_hls_usb_host/rtl/usb_sof.v), restyled and changed for usb_ehci.
 
-module usb_ehci_frame_timer (
+`include "prim_assert.sv"
+
+module usb_ehci_frame_timer
+  import usb_ehci_pkg::*;
+#(
+  // Length of a microframe: 125 us at 60 MHz
+  parameter logic [12:0] UframeCycles = 13'd7500
+) (
   input  logic        clk_i,
   input  logic        rst_ni,
 
-  // While high, SOFs are sent. The first goes out right away: after a bus reset the host must start
-  // them immediately, or a high-speed device suspends after 3 ms of idle.
-  input  logic        en_i,
-  // A pulse sets the frame number to frame_init_i, and the microframe to 0.
-  input  logic        frame_load_i,
-  input  logic [10:0] frame_init_i,
-  // Length of a microframe in clock cycles: 7500 is 125 us at 60 MHz.
-  input  logic [15:0] uframe_cycles_i,
+  // Microframes are counted while run_i is high, and from its fall to the end of the current one.
+  input  logic        run_i,           // USBCMD.RS
+  output logic        halted_o,        // the count stands still
+  input  logic        frindex_we_i,    // taken only while halted
+  input  logic [13:0] frindex_i,
+  output logic [13:0] frindex_o,
+  output logic        uframe_start_o,  // pulse in the first cycle of a microframe
 
-  // To the transmit arbiter
+  // The port
+  input  logic        sof_en_i,     // it is enabled and not suspended
+  input  usb_speed_e  speed_i,
+  // Cycles after this one until the port's next SOF is due, or until the timer halts. 0 while
+  // halted
+  output logic [15:0] time_left_o,
+  output logic [15:0] missed_o,     // SOFs that were due and not sent, or not whole (rolling)
+
+  // To the link
   output logic        tx_valid_o,
   output logic [7:0]  tx_data_o,
   output logic        tx_last_o,
   input  logic        tx_ack_i,
   input  logic        tx_done_i,
-  input  logic        tx_abort_i,
-
-  output logic [10:0] frame_o,
-  output logic [2:0]  uframe_o,
-  output logic        sof_pulse_o,  // one cycle when an SOF has been requested
-  output logic [15:0] uf_timer_o,   // cycles since the start of this microframe
-  output logic [15:0] sent_o,       // SOFs sent (rolling)
-  output logic [15:0] missed_o      // microframes whose SOF could not be sent in time (rolling)
+  input  logic        tx_abort_i
 );
-  import usb_ehci_pkg::*;
 
-  logic        en_q;
-  logic        pend_q, pend_d;      // an SOF is waiting to be sent
-  logic        active_q, active_d;  // our packet is on the link
-  logic [1:0]  idx_q, idx_d;        // the byte offered: TXCMD, frame number, CRC5 and frame number
-  logic [10:0] frame_q, frame_d;
-  logic [2:0]  uframe_q, uframe_d;
-  logic        sof_pulse_q, sof_pulse_d;
-  logic [15:0] uf_timer_q, uf_timer_d;
-  logic [15:0] sent_q, sent_d;
+  typedef enum logic [1:0] {
+    StIdle,
+    StSend,
+    StWait
+  } state_e;
+
+  state_e      state_q, state_d;
+  logic [1:0]  idx_q, idx_d;          // byte of the SOF
+  logic        running_q, running_d;
+  logic        start_q, start_d;      // first cycle of a microframe
+  logic [12:0] cnt_q, cnt_d;          // cycles of this microframe that have passed
+  logic [13:0] frindex_q, frindex_d;
+  logic [10:0] sof_num_q, sof_num_d;
+  logic [15:0] time_left_q, time_left_d;
   logic [15:0] missed_q, missed_d;
 
-  assign tx_valid_o = pend_q || active_q;
-  assign tx_last_o  = (idx_q == 2'd2);
+  /////////////////
+  // Microframes //
+  /////////////////
 
   always_comb begin
-    if (idx_q == 2'd0) begin
-      tx_data_o = txcmd_packet(PidSof);
-    end else if (idx_q == 2'd1) begin
-      tx_data_o = frame_q[7:0];
+    running_d = running_q;
+    start_d   = 1'b0;
+    cnt_d     = cnt_q;
+    frindex_d = frindex_q;
+    sof_num_d = sof_num_q;
+
+    if (!running_q) begin
+      if (run_i) begin
+        running_d = 1'b1;
+        start_d   = 1'b1;
+        cnt_d     = '0;
+      end
+      if (frindex_we_i) begin
+        frindex_d = frindex_i;
+        sof_num_d = frindex_i[13:3];
+      end
+    end else if (cnt_q == UframeCycles - 13'd1) begin
+      running_d = run_i;
+      start_d   = run_i;
+      cnt_d     = '0;
+      frindex_d = frindex_q + 14'd1;
+      if (frindex_q[2:0] == 3'd0) begin
+        sof_num_d = frindex_q[13:3];
+      end
     end else begin
-      tx_data_o = {crc5_token(frame_q), frame_q[10:8]};
+      cnt_d = cnt_q + 13'd1;
     end
   end
 
+  // Whole microframes from the end of this one to the next microframe 1, where a frame starts
+  logic [2:0] uframes_left;
+  assign uframes_left = -frindex_d[2:0];
+
   always_comb begin
-    pend_d      = pend_q;
-    active_d    = active_q;
-    idx_d       = idx_q;
-    frame_d     = frame_q;
-    uframe_d    = uframe_q;
-    sof_pulse_d = 1'b0;
-    uf_timer_d  = uf_timer_q;
-    sent_d      = sent_q;
-    missed_d    = missed_q;
-
-    if (!en_i && !pend_q && !active_q) begin
-      // Disabled. An SOF that the link has been offered or is sending is finished first: a TXCMD on
-      // the bus must end with its packet.
-      idx_d      = '0;
-      uf_timer_d = '0;
-    end else begin
-      // Microframe timer, with the first SOF right after the enable.
-      if (en_i && (!en_q || uf_timer_q == uframe_cycles_i - 16'd1)) begin
-        uf_timer_d = '0;
-        if (en_q) begin
-          uframe_d = uframe_q + 3'd1;
-          if (uframe_q == 3'd7) begin
-            frame_d = frame_q + 11'd1;
-          end
-        end
-        if (pend_q || active_q) begin
-          missed_d = missed_q + 16'd1;
-        end else begin
-          pend_d      = 1'b1;
-          sof_pulse_d = 1'b1;
-        end
-      end else begin
-        uf_timer_d = uf_timer_q + 16'd1;
-      end
-
-      if (tx_ack_i) begin
-        pend_d   = 1'b0;
-        active_d = 1'b1;
-        idx_d    = idx_q + 2'd1;
-      end
-      if (active_q && (tx_done_i || tx_abort_i)) begin
-        active_d = 1'b0;
-        idx_d    = '0;
-        if (tx_done_i) begin
-          sent_d = sent_q + 16'd1;
-        end else if (en_i) begin
-          pend_d = 1'b1;  // aborted by the PHY: send it again
-        end
+    time_left_d = '0;
+    if (running_d) begin
+      time_left_d = 16'(UframeCycles) - 16'd1 - 16'(cnt_d);
+      if (speed_i != SpeedHigh && run_i) begin
+        time_left_d = time_left_d + 16'(uframes_left) * 16'(UframeCycles);
       end
     end
+  end
 
-    // A load wins over the advance in the same cycle.
-    if (frame_load_i) begin
-      frame_d  = frame_init_i;
-      uframe_d = '0;
+  //////////
+  // SOFs //
+  //////////
+
+  logic sof_due;
+  assign sof_due = start_q && sof_en_i && (speed_i == SpeedHigh || frindex_q[2:0] == 3'd1);
+
+  // At low speed the PHY makes the keep-alive, an EOP, from an SOF's identifier.
+  assign tx_valid_o = (state_q == StSend);
+  assign tx_last_o  = (idx_q == 2'd2) || (speed_i == SpeedLow);
+
+  always_comb begin
+    unique case (idx_q)
+      2'd0:    tx_data_o = pid_byte(PidSof);
+      2'd1:    tx_data_o = sof_num_q[7:0];
+      default: tx_data_o = {crc5_token(sof_num_q), sof_num_q[10:8]};
+    endcase
+  end
+
+  always_comb begin
+    state_d  = state_q;
+    idx_d    = idx_q;
+    missed_d = missed_q;
+
+    unique case (state_q)
+      // Between SOFs
+      StIdle: begin
+        idx_d = '0;
+        if (sof_due) begin
+          state_d = StSend;
+        end
+      end
+
+      // Offering the bytes, until the last is taken
+      StSend: begin
+        if (tx_ack_i) begin
+          idx_d = idx_q + 2'd1;
+          if (tx_last_o) begin
+            state_d = StWait;
+          end
+        end
+      end
+
+      // Waiting until the packet is off the line
+      StWait: begin
+        if (tx_done_i) begin
+          state_d = StIdle;
+        end
+      end
+
+      default: state_d = StIdle;
+    endcase
+
+    // An aborted SOF is not sent again: it would be late, and a device doesn't need every one.
+    if (state_q != StIdle) begin
+      missed_d = missed_q + 16'(tx_abort_i) + 16'(sof_due);
+      if (tx_abort_i) begin
+        state_d = StIdle;
+      end
     end
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      en_q        <= 1'b0;
-      pend_q      <= 1'b0;
-      active_q    <= 1'b0;
+      state_q     <= StIdle;
       idx_q       <= '0;
-      frame_q     <= '0;
-      uframe_q    <= '0;
-      sof_pulse_q <= 1'b0;
-      uf_timer_q  <= '0;
-      sent_q      <= '0;
+      running_q   <= 1'b0;
+      start_q     <= 1'b0;
+      cnt_q       <= '0;
+      frindex_q   <= '0;
+      sof_num_q   <= '0;
+      time_left_q <= '0;
       missed_q    <= '0;
     end else begin
-      en_q        <= en_i;
-      pend_q      <= pend_d;
-      active_q    <= active_d;
+      state_q     <= state_d;
       idx_q       <= idx_d;
-      frame_q     <= frame_d;
-      uframe_q    <= uframe_d;
-      sof_pulse_q <= sof_pulse_d;
-      uf_timer_q  <= uf_timer_d;
-      sent_q      <= sent_d;
+      running_q   <= running_d;
+      start_q     <= start_d;
+      cnt_q       <= cnt_d;
+      frindex_q   <= frindex_d;
+      sof_num_q   <= sof_num_d;
+      time_left_q <= time_left_d;
       missed_q    <= missed_d;
     end
   end
 
-  assign frame_o     = frame_q;
-  assign uframe_o    = uframe_q;
-  assign sof_pulse_o = sof_pulse_q;
-  assign uf_timer_o  = uf_timer_q;
-  assign sent_o      = sent_q;
-  assign missed_o    = missed_q;
+  assign halted_o       = !running_q;
+  assign frindex_o      = frindex_q;
+  assign uframe_start_o = start_q;
+  assign time_left_o    = time_left_q;
+  assign missed_o       = missed_q;
+
+  // Room for an SOF and the bus' turnarounds at high speed
+  `ASSERT_INIT(UframeCyclesMin_A, UframeCycles >= 13'd1000)
 
 endmodule

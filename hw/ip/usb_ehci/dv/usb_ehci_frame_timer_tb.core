@@ -3,12 +3,13 @@ CAPI=2:
 # Licensed under the Apache License, Version 2.0, see LICENSE for details.
 # SPDX-License-Identifier: Apache-2.0
 name: "lowrisc:dv:usb_ehci_frame_timer_tb"
-description: "Comparison of usb_ehci_frame_timer with the imported usb_sof (run.sh)"
+description: "Test of usb_ehci_frame_timer (run.sh)"
 filesets:
   files_dv:
     depend:
+      - lowrisc:dv:usb_ehci_utmi_device
       - lowrisc:ip:usb_ehci
-      - elixir_hls:ip:usb_host
+      - lowrisc:ip:usb_ehci_pkg
     files:
       - usb_ehci_frame_timer_tb.sv
     file_type: systemVerilogSource
