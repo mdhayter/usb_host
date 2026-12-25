@@ -19,6 +19,7 @@ module usb_ehci_tb;
   localparam int unsigned BulkBytes = 16384;     // of one qTD
   localparam int unsigned ResetCycles = 300_000;  // of clk: 6 ms
   localparam int unsigned UframeCycles = 6250;    // of clk
+  localparam int unsigned UsbUframeCycles = 7500;
 
   // USBSTS
   localparam logic [31:0] StsInt = 32'h1;
@@ -296,8 +297,8 @@ module usb_ehci_tb;
   endtask
 
   // The other device: at high speed a hub, with a full-speed device on its port 2. The hub itself
-  // does nothing but the translator's work, with one buffer. The full-speed device has the same
-  // endpoints as the high-speed one.
+  // does nothing but the translator's work, with one buffer, and one for a periodic transaction.
+  // The full-speed device has the same endpoints as the high-speed one.
   localparam logic [6:0] HubAddr = 7'd3;
   localparam logic [6:0] HubPort = 7'd2;
 
@@ -309,11 +310,12 @@ module usb_ehci_tb;
     logic [7:0]  result;
     logic [7:0]  bytes [$];
   } tt_t;
-  tt_t         tt;
+  tt_t         tt, tt_per;
   logic        dev_is_hub = 1'b0;
   int unsigned start_splits = 0;
   int unsigned complete_splits = 0;
   int unsigned split_nyets = 0;
+  int unsigned split_parts = 0;
 
   // A transaction of the full-speed device. The hub takes its data at once, so nothing is lost
   // between them.
@@ -408,8 +410,9 @@ module usb_ehci_tb;
     logic [7:0]  hub_byte, port_byte, type_byte, pid, data_pid;
     logic [10:0] token;
     logic [7:0]  data [$];
-    logic        complete, is_in, control;
+    logic        complete, is_in, control, periodic;
     int unsigned bytes;
+    tt_t         tt_async;
     logic [15:0] crc;
     hub_byte  = u_device.host_data[1];
     port_byte = u_device.host_data[2];
@@ -419,13 +422,15 @@ module usb_ehci_tb;
           type_byte[7:3] == crc5_split({type_byte[2:0], port_byte, hub_byte}), "a SPLIT");
     @(negedge clk_usb);
     while (!host_pkt) @(negedge clk_usb);
-    pid     = u_device.host_data[0];
-    token   = {u_device.host_data[2][2:0], u_device.host_data[1]};
-    is_in   = (pid == pid_byte(PidIn));
-    control = (token[10:7] == '0);
+    pid      = u_device.host_data[0];
+    token    = {u_device.host_data[2][2:0], u_device.host_data[1]};
+    is_in    = (pid == pid_byte(PidIn));
+    control  = (token[10:7] == '0);
+    periodic = (type_byte[2:0] == 3'b110);
     check(host_len == 3 && u_device.host_data[2][7:3] == crc5_token(token) &&
           token[6:0] == dev_addr, "the token after a SPLIT");
-    check(type_byte[2:0] == (control ? 3'b000 : 3'b100), "the endpoint type in a SPLIT");
+    check(periodic || type_byte[2:0] == (control ? 3'b000 : 3'b100),
+          "the endpoint type in a SPLIT");
     data     = {};
     data_pid = '0;
     if (!complete && !is_in) begin
@@ -437,7 +442,37 @@ module usb_ehci_tb;
       check(crc == Crc16Residual, "the data of a start-split");
       for (int unsigned i = 1; i + 2 < host_len; i++) data.push_back(u_device.host_data[i]);
     end
-    if (!complete) begin
+    if (periodic && !complete) begin
+      // Without an answer
+      tt_async = tt;
+      full_speed_device(pid, token[10:7], data_pid, data);
+      tt_per          = tt;
+      tt              = tt_async;
+      tt_per.used     = 1'b1;
+      tt_per.token    = token;
+      tt_per.pid      = pid;
+      tt_per.ready_at = $time + longint'(2 * 10 * UsbUframeCycles - 1000);
+    end else if (periodic) begin
+      check(tt_per.used && tt_per.token == token && tt_per.pid == pid,
+            "a periodic complete-split without its start-split");
+      check($time > tt_per.ready_at, "a complete-split two microframes later or more");
+      if (tt_per.result == pid_byte(PidData0) || tt_per.result == pid_byte(PidData1)) begin
+        if (tt_per.bytes.size() > 24) begin
+          // Part of it now, and the rest with the next two complete-splits
+          split_parts++;
+          data = {};
+          repeat (24) data.push_back(tt_per.bytes.pop_front());
+          send_data(pid_byte(PidMData), data);
+        end else begin
+          send_data(tt_per.result, tt_per.bytes);
+          tt_per.used = 1'b0;
+        end
+      end else begin
+        u_device.dev_data[0] = tt_per.result;
+        answer(1);
+        tt_per.used = 1'b0;
+      end
+    end else if (!complete) begin
       start_splits++;
       if (tt.used) begin
         handshake(PidNak);
@@ -961,6 +996,40 @@ module usb_ehci_tb;
     write_reg(USB_EHCI_USBSTS_OFFSET, StsInt);
   endtask
 
+  // An interrupt endpoint of a full- or low-speed device in every frame, beside control transfers:
+  // some whole packets and a short one
+  task automatic test_split_interrupt(usb_speed_e eps, logic [13:0] hub);
+    logic [31:0] qtd;
+    int unsigned len, waited;
+    len      = fs_max_packet * 3 / 2;
+    dev_fifo = {};
+    for (int unsigned i = 0; i < len; i++) dev_fifo.push_back(8'($urandom));
+    bytes_expected = dev_fifo;
+    write_split_qh(QhInt, Terminate, EndpIn, 1'b0, eps, hub);
+    u_mem.mem[index(QhInt) + 2][15:0] = 16'h3802;
+    make_qtd(TokIn, dev_toggles[EndpIn], 1'b1, InData, 15'(2 * fs_max_packet), qtd);
+    u_mem.mem[index(QhInt) + 4] = qtd;
+    start_periodic(CmdRun | CmdAsync);
+    waited = 0;
+    control(64'h0012_0000_0100_0680, 18, 0);
+    while (status_of(qtd)[7] && waited < 200 * UframeCycles) begin
+      @(negedge clk);
+      waited++;
+    end
+    check(status_of(qtd)[30:0] == {15'(2 * fs_max_packet - len), 16'h8d00},
+          $sformatf("the interrupt transfer's token is 0x%x", status_of(qtd)));
+    for (int unsigned i = 0; i < len; i++) begin
+      if (u_mem.mem[index(InData) + i / 4][8*(i%4)+:8] != bytes_expected[i]) begin
+        check(1'b0, $sformatf("byte %0d from the interrupt endpoint", i));
+        break;
+      end
+    end
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync);
+    wait_schedules(2'b10);
+    repeat (UframeCycles + 100) @(negedge clk);
+    write_reg(USB_EHCI_USBSTS_OFFSET, StsInt);
+  endtask
+
   task automatic test_hub();
     int unsigned out_time, in_time;
     dev_is_hub = 1'b1;
@@ -969,6 +1038,8 @@ module usb_ehci_tb;
     $display("%0d start- and %0d complete-splits, %0d NYETs, %.2f Mbyte/s", start_splits,
              complete_splits, split_nyets, 2.0 * mbytes_per_s(BulkBytes, out_time + in_time));
     check(start_splits > 2 * BulkBytes / 64 && split_nyets > 100, "enough splits");
+    test_split_interrupt(SpeedFull, {HubPort, HubAddr});
+    check(split_parts > 0, "an interrupt packet in parts");
     dev_is_hub = 1'b0;
   endtask
 

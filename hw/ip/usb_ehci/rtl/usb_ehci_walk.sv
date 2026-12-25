@@ -26,6 +26,10 @@
 // start-split and gives its result to a complete-split (EHCI 1.0 section 4.12.1). Each of the two
 // is a transaction here, and the queue head's SplitXState says which is next. A complete-split that
 // fails is sent again at once.
+//
+// For an interrupt endpoint each split has its microframes, in the S-mask and the C-mask (section
+// 4.12.2). A complete-split that was left out may have lost data. Then the transfer halts if it is
+// an IN, and an OUT starts again at its next S-mask microframe.
 
 `include "prim_assert.sv"
 
@@ -110,6 +114,8 @@ module usb_ehci_walk
   localparam logic [3:0] WordAlt     = 4'd5;
   localparam logic [3:0] WordToken   = 4'd6;
   localparam logic [3:0] WordBuf     = 4'd7;
+  localparam logic [3:0] WordProg    = 4'd8;   // C-prog-mask
+  localparam logic [3:0] WordTag     = 4'd9;   // S-bytes and FrameTag
   localparam logic [3:0] QhWords     = 4'd12;
   // Of a qTD
   localparam logic [3:0] QtdWordToken = 4'd2;
@@ -142,6 +148,7 @@ module usb_ehci_walk
     StWait,
     StRetry,     // asynchronous: it didn't fit before the SOF
     StResult,
+    StLost,      // a periodic complete-split was left out
     StStore,     // a qTD ends: wait for its payload to be in memory
     StWriteQh,
     StWriteQtd,
@@ -189,8 +196,11 @@ module usb_ehci_walk
   logic [1:0]  eps;                 // endpoint speed, as usb_speed_e
   logic        split;               // through a hub's translator
   logic [31:5] qh_addr;
-  logic [7:0]  s_mask;
-  logic        runs;                // in this microframe
+  logic [7:0]  s_mask, c_mask, c_prog;
+  logic [2:0]  uframe;
+  logic [4:0]  frame, frame_tag;
+  logic [6:0]  s_bytes;             // of an IN, received with complete-splits so far
+  logic        inactivate;          // I: software wants to change the masks
   logic        enable;              // of the schedule that it is in
   logic        complete;            // and the next one is a complete-split
   logic        use_alt;
@@ -207,8 +217,13 @@ module usb_ehci_walk
   assign complete   = split && token.split;
   assign qh_addr    = per_q ? link_q[31:5] : addr_i;
   assign s_mask     = qh_q[WordHub][7:0];
-  // Split transactions of the periodic schedule are still to come.
-  assign runs       = !per_q || (!split && s_mask[frindex_q[2:0]]);
+  assign c_mask     = qh_q[WordHub][15:8];
+  assign c_prog     = qh_q[WordProg][7:0];
+  assign frame_tag  = qh_q[WordTag][4:0];
+  assign s_bytes    = (per_q && complete) ? qh_q[WordTag][11:5] : '0;
+  assign uframe     = frindex_q[2:0];
+  assign frame      = frindex_q[7:3];
+  assign inactivate = per_q && split && qh_q[WordEp][7];
   assign enable     = per_q ? periodic_enable_i : enable_i;
   assign use_alt    = (token.total != '0) && !qh_q[WordAlt][0];
   assign next_qtd   = use_alt ? qh_q[WordAlt][31:5] : qh_q[WordNext][31:5];
@@ -223,12 +238,19 @@ module usb_ehci_walk
   logic [11:0] offset_next;
   logic [3:0]  nak_cnt_next;
   logic        ping, moved, again, retired, usbint, usberrint;
+  logic        part;
   logic        store;  // an IN's payload goes to memory
+  logic [7:0]  uframe_bit, c_prog_next;  // the latter with this complete-split
+
+  assign uframe_bit  = 8'd1 << uframe;
+  assign c_prog_next = c_prog | uframe_bit;
 
   usb_ehci_qtd u_qtd (
     .token_i     (token),
     .split_i     (split),
     .interrupt_i (per_q),
+    .got_i       (s_bytes),
+    .last_i      ((c_mask & ~c_prog_next) == '0),
     .offset_i    (qh_q[WordBuf][11:0]),
     .max_packet_i(max_packet),
     .nak_reload_i(nak_reload),
@@ -240,6 +262,7 @@ module usb_ehci_walk
     .offset_o    (offset_next),
     .nak_cnt_o   (nak_cnt_next),
     .moved_o     (moved),
+    .part_o      (part),
     .again_o     (again),
     .retired_o   (retired),
     .usbint_o    (usbint),
@@ -256,12 +279,18 @@ module usb_ehci_walk
     end
   end
 
-  assign store = moved && token.pid == QtdPidIn && rsp_q.len != '0;
+  assign store = (moved || part) && token.pid == QtdPidIn && rsp_q.len != '0;
 
   // There are five pages. More would be an error of software's; then the last one is used.
   function automatic logic [31:12] page_ptr(logic [11:0][31:0] qh, logic [3:0] index);
     return qh[WordBuf + ((index > 4'd4) ? 4'd4 : index)][31:12];
   endfunction
+
+  // Where the next packet, or the next part of one, goes
+  logic [12:0] in_offset;
+  logic [3:0]  in_page;
+  assign in_offset = 13'(qh_q[WordBuf][11:0]) + 13'(s_bytes);
+  assign in_page   = 4'(token.c_page) + 4'(in_offset[12]);
 
   // What the mover does, until its answer
   typedef struct packed {
@@ -312,7 +341,7 @@ module usb_ehci_walk
   always_comb begin
     xreq_o          = '0;
     xreq_o.periodic = per_q;
-    xreq_o.uframe   = frindex_q[2:0];
+    xreq_o.uframe   = uframe;
     xreq_o.addr  = qh_q[WordEp][6:0];
     xreq_o.endp  = qh_q[WordEp][11:8];
     xreq_o.data1 = token.data1;
@@ -323,7 +352,7 @@ module usb_ehci_walk
       QtdPidSetup: xreq_o.kind = XactSetup;
       default: begin
         xreq_o.kind = XactIn;
-        xreq_o.len  = max_packet;
+        xreq_o.len  = max_packet - 11'(s_bytes);
       end
     endcase
     if (split) begin
@@ -334,7 +363,7 @@ module usb_ehci_walk
                        s:        (eps == SpeedLow),
                        e:        1'b0,
                        // C: a control endpoint
-                       ep_type:  qh_q[WordEp][27] ? 2'd0 : 2'd2};
+                       ep_type:  per_q ? 2'd3 : qh_q[WordEp][27] ? 2'd0 : 2'd2};
     end
   end
 
@@ -342,8 +371,9 @@ module usb_ehci_walk
   // Descriptors //
   /////////////////
 
-  logic [3:0] write_first;  // the first word of the queue head that is written
+  logic [3:0] write_first, write_last;  // words of the queue head that are written
   assign write_first = new_q ? WordCurrent : WordAlt;
+  assign write_last  = new_q ? QhWords - 4'd1 : (per_q && split) ? WordTag : WordBuf;
 
   always_comb begin
     desc_valid_o = 1'b1;
@@ -360,11 +390,12 @@ module usb_ehci_walk
         desc_req_o.addr = {qh_q[WordCurrent][31:5], 3'd0};
         desc_req_o.len  = QtdWords - 4'd1;
       end
-      // What a transaction changes is in three words, from the NAK counter to the first pointer.
+      // What a transaction changes is in three words, from the NAK counter to the first pointer,
+      // and for periodic splits in two more.
       StWriteQh: begin
         desc_req_o.we   = 1'b1;
         desc_req_o.addr = {qh_addr, 3'd0} + 30'(write_first);
-        desc_req_o.len  = new_q ? QhWords - 4'd1 - WordCurrent : WordBuf - WordAlt;
+        desc_req_o.len  = write_last - write_first;
       end
       StWriteQtd: begin
         desc_req_o.we   = 1'b1;
@@ -402,6 +433,25 @@ module usb_ehci_walk
   assign start_event = start ||
                        (state_q == StSleep && (sleep_q == '0 || tt_result_i)) ||
                        (async_on_q && uframe_i);
+
+  // What to do with a periodic queue head in this microframe. It moves on to the next qTD only if
+  // it is to have a transaction (EHCI 1.0 sections 4.12.2.4 and 4.12.2.5).
+  logic runs, lost, in_order;
+  logic [7:0] uframe_before;
+  assign uframe_before = {uframe_bit[0], uframe_bit[7:1]};
+  assign in_order      = (frame_tag == frame) && (c_prog & uframe_bit) == '0 &&
+                         (c_mask & uframe_before & ~c_prog) == '0;
+  always_comb begin
+    runs = 1'b1;
+    lost = 1'b0;
+    if (per_q) begin
+      runs = s_mask[uframe];
+      if (token.active && complete) begin
+        runs = c_mask[uframe] && in_order;
+        lost = s_mask[uframe] || (c_mask[uframe] && !in_order);
+      end
+    end
+  end
 
   // It has no buffer, or no result.
   logic no_answer, pause;
@@ -570,7 +620,14 @@ module usb_ehci_walk
             sleep_d     = SleepWidth'(SleepCycles);
             doorbell_d  = 1'b0;
             state_d     = StSleep;
-          end else if (eps == 2'd3 || token.halted || !runs) begin
+          end else if (eps == 2'd3 || token.halted) begin
+            state_d = StNext;
+          end else if (inactivate && !(token.active && complete)) begin
+            qh_d[WordToken][7] = 1'b0;
+            state_d            = token.active ? StWriteQh : StNext;
+          end else if (lost) begin
+            state_d = StLost;
+          end else if (!runs) begin
             state_d = StNext;
           end else if (token.active) begin
             state_d = (nak_reload != '0 && nak_cnt == '0) ? StNext : StStart;
@@ -676,7 +733,9 @@ module usb_ehci_walk
         xrsp_ready_o = 1'b1;
         rsp_d        = xrsp_i;
         if (xrsp_valid_i) begin
-          state_d = !xrsp_i.flags.not_attempted ? StResult : per_q ? StNext : StRetry;
+          // Without the time to send a complete-split again, what it was for is lost.
+          state_d = !xrsp_i.flags.not_attempted ? StResult :
+                    !per_q ? StRetry : again_q ? StLost : StNext;
         end
       end
 
@@ -703,19 +762,26 @@ module usb_ehci_walk
             reclamation_d = 1'b1;
             blocked_d     = blocked_q && no_answer;
           end
-          state_d       = (new_q || reloaded_q || again || token_new != token ||
+          state_d       = (new_q || reloaded_q || again || (per_q && split) || token_new != token ||
                            nak_cnt_next != qh_q[WordAlt][4:1]) ?
                           StWriteQh : StNext;
           qh_d[WordAlt][4:1]  = nak_cnt_next;
           qh_d[WordToken]     = token_new;
           qh_d[WordBuf][11:0] = offset_next;
+          if (per_q && split) begin
+            // The complete-splits may go on in the next frame. The first is two microframes after
+            // the start-split or later.
+            qh_d[WordProg][7:0] = complete ? c_prog_next : '0;
+            qh_d[WordTag][11:0] = {part ? s_bytes + rsp_q.len[6:0] : s_bytes,
+                                   frame + 5'(uframe == 3'd7 || (!complete && uframe == 3'd6))};
+          end
           if (store) begin
             moving_d    = 1'b1;
             move_d      = '{to_mem:    1'b1,
                             slot:      slot_q,
-                            page:      page_ptr(qh_q, 4'(token.c_page)),
-                            next_page: page_ptr(qh_q, 4'(token.c_page) + 4'd1),
-                            offset:    qh_q[WordBuf][11:0],
+                            page:      page_ptr(qh_q, in_page),
+                            next_page: page_ptr(qh_q, in_page + 4'd1),
+                            offset:    in_offset[11:0],
                             len:       rsp_q.len};
             slot_used_d = 1'b0;
             state_d     = StWriteQh;
@@ -724,6 +790,21 @@ module usb_ehci_walk
           if (retired) begin
             state_d = StStore;
           end
+        end
+      end
+
+      // The queue halts, or it goes back to the start-split.
+      StLost: begin
+        again_d               = 1'b0;
+        qh_d[WordToken][1]    = 1'b0;  // SplitXState
+        qh_d[WordToken][2]    = token.missed || !again_q;
+        state_d               = StWriteQh;
+        if (token.pid == QtdPidIn) begin
+          qh_d[WordToken][7:6] = 2'b01;  // halted
+          retired_d            = 1'b1;
+          usbint_d             = token.ioc;
+          usberrint_d          = 1'b1;
+          state_d              = StStore;
         end
       end
 
@@ -739,7 +820,7 @@ module usb_ehci_walk
         if (desc_done_i) begin
           state_d = desc_err_i ? StError : retired_q ? StWriteQtd :
                     !(again_q && enable) ? StNext :
-                    !due ? StSend : StNext;
+                    !due ? StSend : per_q ? StLost : StNext;
         end
       end
 

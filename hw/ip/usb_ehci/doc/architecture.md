@@ -4,8 +4,8 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is not complete: `rtl/` runs control and bulk transfers on one port, with devices of every speed on the port and behind hubs, and interrupt transfers at high speed.
-Interrupt transfers at the other speeds, isochronous ones, suspend and the companion are still to come.
+The block is not complete: `rtl/` runs control and bulk transfers on one port, with devices of every speed on the port and behind hubs, and interrupt transfers at high speed and through high-speed hubs.
+Interrupt transfers of a full- or low-speed device on the port, isochronous ones, suspend and the companion are still to come.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -288,6 +288,11 @@ It works on one queue head at a time: it reads the queue head, loads the next qT
   `usb_ehci_qtd` keeps the state between them in the overlay.
   A complete-split that fails is sent again at once, because the translator may drop the result when it gets another start-split.
   Only the periodic schedule goes before that, and without a limit on errors (`CERR` = 0) the other queue heads too, so that a device that is gone can't hold up the list.
+- **Interrupt split transactions (section 4.12.2):** the start-split runs in the microframe of the S-mask, and the complete-splits in those of the C-mask until one has the last data or an answer.
+  - The overlay has the complete-splits that ran (`C-prog-mask`), the frame of the next (`FrameTag`) and the bytes so far (`S-bytes`).
+  - A complete-split that was left out, because the controller was late, halts an IN, whose data may be lost, and starts an OUT again, both with the Missed Micro-frame bit set.
+  - A failed complete-split is sent again at once. If the microframe has no time for it, an IN halts and an OUT starts again.
+  - `I` in the queue head stops it before its next start-split, so that software can change the masks.
 - **Payload moves beside the transactions.**
   An IN's packet goes to memory while the engine writes back the overlay and runs the next transaction, and while an OUT's packet is on the wire the engine fetches the next one of its qTD.
   - A qTD is written back as complete, or halted, only after all its data is in memory, and a doorbell is answered only then too.
