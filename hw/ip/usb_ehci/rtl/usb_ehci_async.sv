@@ -22,6 +22,9 @@ module usb_ehci_async
   input  logic [31:5]        addr_i,
   output logic               addr_we_o,
   output logic [31:5]        addr_o,
+  // For USBSTS: pulses, after memory has been written
+  output logic               usbint_o,
+  output logic               usberrint_o,
 
   // Descriptors: see usb_ehci_desc
   output logic               desc_valid_o,
@@ -98,6 +101,8 @@ module usb_ehci_async
   logic [11:0][31:0] qh_q, qh_d;
   logic              new_q, new_d;          // the overlay has a qTD that the one in memory hasn't
   logic              retired_q, retired_d;
+  logic              usbint_q, usbint_d;
+  logic              usberrint_q, usberrint_d;
   logic              slot_used_q, slot_used_d;
   logic [2:0]        slot_q, slot_d;
   xact_rsp_t         rsp_q, rsp_d;
@@ -125,7 +130,7 @@ module usb_ehci_async
   logic [10:0] len;
   qtd_token_t  token_next;
   logic [11:0] offset_next;
-  logic        moved, retired;
+  logic        moved, retired, usbint, usberrint;
 
   usb_ehci_qtd u_qtd (
     .token_i     (token),
@@ -136,7 +141,9 @@ module usb_ehci_async
     .token_o     (token_next),
     .offset_o    (offset_next),
     .moved_o     (moved),
-    .retired_o   (retired)
+    .retired_o   (retired),
+    .usbint_o    (usbint),
+    .usberrint_o (usberrint)
   );
 
   // There are five pages. More would be an error of software's; then the last one is used.
@@ -216,10 +223,14 @@ module usb_ehci_async
     qh_d         = qh_q;
     new_d        = new_q;
     retired_d    = retired_q;
+    usbint_d     = usbint_q;
+    usberrint_d  = usberrint_q;
     slot_used_d  = slot_used_q;
     slot_d       = slot_q;
     rsp_d        = rsp_q;
     addr_we_o    = 1'b0;
+    usbint_o     = 1'b0;
+    usberrint_o  = 1'b0;
     slot_take_o  = 1'b0;
     slot_free_o  = 1'b0;
     xreq_valid_o = 1'b0;
@@ -233,8 +244,10 @@ module usb_ehci_async
       end
 
       StReadQh: begin
-        new_d     = 1'b0;
-        retired_d = 1'b0;
+        new_d       = 1'b0;
+        retired_d   = 1'b0;
+        usbint_d    = 1'b0;
+        usberrint_d = 1'b0;
         if (desc_rword_we_i) begin
           qh_d[desc_rword_idx_i] = desc_rword_i;
         end
@@ -317,8 +330,10 @@ module usb_ehci_async
       end
 
       StResult: begin
-        retired_d = retired;
-        state_d   = (new_q || moved) ? StWriteQh : StNext;
+        retired_d   = retired;
+        usbint_d    = usbint;
+        usberrint_d = usberrint;
+        state_d     = (new_q || token_next != token) ? StWriteQh : StNext;
         // The payload is stored with the offset from before.
         if (moved && token.pid == QtdPidIn && rsp_q.len != '0) begin
           state_d = StStore;
@@ -352,6 +367,8 @@ module usb_ehci_async
         slot_free_o = slot_used_q;
         slot_used_d = 1'b0;
         addr_we_o   = 1'b1;
+        usbint_o    = usbint_q;
+        usberrint_o = usberrint_q;
         state_d     = enable_i ? StReadQh : StOff;
       end
 
@@ -374,6 +391,8 @@ module usb_ehci_async
       qh_q        <= '0;
       new_q       <= 1'b0;
       retired_q   <= 1'b0;
+      usbint_q    <= 1'b0;
+      usberrint_q <= 1'b0;
       slot_used_q <= 1'b0;
       slot_q      <= '0;
       rsp_q       <= '0;
@@ -382,6 +401,8 @@ module usb_ehci_async
       qh_q        <= qh_d;
       new_q       <= new_d;
       retired_q   <= retired_d;
+      usbint_q    <= usbint_d;
+      usberrint_q <= usberrint_d;
       slot_used_q <= slot_used_d;
       slot_q      <= slot_d;
       rsp_q       <= rsp_d;

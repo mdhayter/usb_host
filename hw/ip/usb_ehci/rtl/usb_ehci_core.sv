@@ -86,6 +86,7 @@ module usb_ehci_core
   logic hc_reset, hc_reset_done, run, periodic_en, async_en, doorbell;
   logic halted, uframe, rollover;
   logic async_active, async_addr_we;
+  logic usbint, usberrint;
   logic [31:5] async_addr;
   logic ehci_irq;
 
@@ -116,8 +117,8 @@ module usb_ehci_core
     .async_addr_we_i   (async_addr_we),
     .async_addr_i      (async_addr),
     .uframe_i          (uframe),
-    .usbint_i          (1'b0),
-    .usberrint_i       (1'b0),
+    .usbint_i          (usbint),
+    .usberrint_i       (usberrint),
     .port_change_i     (1'b0),
     .rollover_i        (rollover),
     .async_advance_i   (1'b0),
@@ -311,6 +312,8 @@ module usb_ehci_core
     .async_addr_i   (reg2hw.asynclistaddr.q),
     .async_addr_we_o(async_addr_we),
     .async_addr_o   (async_addr),
+    .usbint_o       (usbint),
+    .usberrint_o    (usberrint),
     .slot_valid_i   (slot_valid),
     .slot_i         (slot),
     .slot_take_o    (slot_take),

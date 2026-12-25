@@ -18,6 +18,8 @@ module usb_ehci_sched
   input  logic [31:5]  async_addr_i,
   output logic         async_addr_we_o,
   output logic [31:5]  async_addr_o,
+  output logic         usbint_o,
+  output logic         usberrint_o,
 
   // Packet buffer: see usb_ehci_pktbuf
   input  logic         slot_valid_i,
@@ -69,6 +71,8 @@ module usb_ehci_sched
     .addr_i          (async_addr_i),
     .addr_we_o       (async_addr_we_o),
     .addr_o          (async_addr_o),
+    .usbint_o,
+    .usberrint_o,
     .desc_valid_o    (desc_valid),
     .desc_req_o      (desc_req),
     .desc_done_i     (desc_done),

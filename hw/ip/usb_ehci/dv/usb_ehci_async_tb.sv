@@ -27,7 +27,7 @@ module usb_ehci_async_tb;
 
   logic         enable = 1'b0;
   logic         uframe = 1'b0;
-  logic         active, addr_we;
+  logic         active, addr_we, usbint, usberrint;
   logic [31:5]  addr_q, addr;
   logic         slot_valid, slot_take, slot_free, buf_we;
   logic [2:0]   slot, slot_free_idx;
@@ -69,6 +69,8 @@ module usb_ehci_async_tb;
     .async_addr_i   (addr_q),
     .async_addr_we_o(addr_we),
     .async_addr_o   (addr),
+    .usbint_o       (usbint),
+    .usberrint_o    (usberrint),
     .slot_valid_i   (slot_valid),
     .slot_i         (slot),
     .slot_take_o    (slot_take),
@@ -338,6 +340,44 @@ module usb_ehci_async_tb;
     return {want[o + 7 + 16'(want[o + 6][14:12]) + 16'(pos / 4096)][31:12], 12'(pos)};
   endfunction
 
+  // Interrupts that there were, and that there should be
+  int unsigned usbints, usberrints;
+  int unsigned want_usbints = 0;
+  int unsigned want_usberrints = 0;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      usbints    <= 0;
+      usberrints <= 0;
+    end else begin
+      usbints    <= usbints + 32'(usbint);
+      usberrints <= usberrints + 32'(usberrint);
+    end
+  end
+
+  // Something that halts the queue, or an error that counts
+  task automatic fail(int unsigned q, logic is_stall, logic is_babble);
+    logic [15:0] o;
+    qtd_token_t  t;
+    o = widx(qh_addr(q));
+    t = want[o + 6];
+    if (is_stall || is_babble) begin
+      t.halted = 1'b1;
+      t.babble = is_babble;
+    end else begin
+      t.xact_err = 1'b1;
+      if (t.cerr == 2'd1) t.halted = 1'b1;
+      if (t.cerr != '0) t.cerr--;
+    end
+    if (t.halted) begin
+      t.active                    = 1'b0;
+      want[widx(want[o + 3]) + 2] = t;
+      want_usberrints++;
+      halts++;
+      if (t.ioc) want_usbints++;
+    end
+    want[o + 6] = t;
+  endtask
+
   // The transfer goes on by n bytes.
   task automatic progress(int unsigned q, int unsigned n, logic short_packet);
     logic [15:0] o;
@@ -349,17 +389,21 @@ module usb_ehci_async_tb;
     t.data1  = !t.data1;
     t.total  = t.total - 15'(n);
     t.c_page = t.c_page + 3'(pos / 4096);
+    if (t.cerr != '0) t.cerr = 2'd3;
     want[o + 7][11:0] = 12'(pos);
     if (t.total == '0 || short_packet) begin
       t.active                  = 1'b0;
       want[widx(want[o + 3]) + 2] = t;
       completed++;
+      if (t.ioc || t.total != '0) want_usbints++;
     end
     want[o + 6] = t;
   endtask
 
   logic        fail_accesses = 1'b0;  // the test makes accesses to memory fail
   int unsigned completed = 0;
+  int unsigned halts = 0;
+  int unsigned starts = 0;
   int unsigned transactions = 0;
   int unsigned last_q = 0;
 
@@ -383,6 +427,70 @@ module usb_ehci_async_tb;
     return 1'b0;
   endfunction
 
+  // How often each token has had each identifier as its answer, among the failures
+  int unsigned answers [4][16];
+
+  // All the ways not to succeed
+  task automatic serve_error(int unsigned q, qtd_token_t t, int unsigned expect_len,
+                             int unsigned max_packet);
+    xact_flags_t flags;
+    logic        is_in;
+    logic [3:0]  pid;
+    logic [10:0] len;
+    logic        unused_t;
+    unused_t = ^t;
+    is_in    = (t.pid == QtdPidIn);
+    flags    = '0;
+    pid      = t.data1 ? PidData1 : PidData0;
+    len      = is_in ? 11'(expect_len) : '0;
+    unique case ($urandom_range(8))
+      0: begin
+        pid = PidStall;
+        fail(q, 1'b1, 1'b0);
+      end
+      // One bit, and any answer with it
+      1, 2, 3: begin
+        flags = 7'(1 << $urandom_range(5, 1));
+        if (!is_in) pid = PidAck;
+        fail(q, 1'b0, 1'b0);
+      end
+      // An answer that doesn't belong here
+      4, 7, 8: begin
+        if (is_in) pid = 1'($urandom) ? PidAck : PidNyet;
+        else if (t.pid == QtdPidSetup && 1'($urandom)) pid = 1'($urandom) ? PidNak : PidNyet;
+        else if (1'($urandom)) pid = PidMData;
+        fail(q, 1'b0, 1'b0);
+      end
+      5: begin
+        if (is_in) begin
+          // More than the packet size, with whatever other flags, or more than is left
+          if (expect_len == max_packet || 1'($urandom)) begin
+            flags.overflow = 1'b1;
+            flags.crc_err  = 1'($urandom);
+            len            = 11'(max_packet);
+          end else begin
+            len = 11'(expect_len + 1);
+          end
+          fail(q, 1'b0, 1'b1);
+        end else begin
+          flags.timeout = 1'b1;
+          pid           = '0;
+          fail(q, 1'b0, 1'b0);
+        end
+      end
+      default: begin
+        if (t.pid == QtdPidSetup) begin
+          flags.timeout = 1'b1;
+          fail(q, 1'b0, 1'b0);
+        end else begin
+          pid = PidNak;
+        end
+      end
+    endcase
+    answer(flags, pid, len);
+    answers[t.pid][pid]++;
+  endtask
+
   task automatic serve(xact_req_t r);
     int unsigned q, max_packet, expect_len, n;
     logic [31:0] a;
@@ -390,6 +498,8 @@ module usb_ehci_async_tb;
     qtd_token_t  t;
     xact_flags_t flags;
     logic        has_work, unused_t;
+    int unsigned starts_seen;
+    starts_seen = starts;
     q = 32'(r.addr) - 1;
     check(q < num_qhs && r.endp == 4'(q + 3), "address and endpoint");
     has_work = advance(q);
@@ -412,17 +522,21 @@ module usb_ehci_async_tb;
       answer(flags, '0, 0);
       repeat ($urandom_range(100)) begin
         @(negedge clk);
-        check(!xreq_valid, "it waits for the next microframe");
+        check(!xreq_valid || starts != starts_seen, "it waits for the next microframe");
       end
       uframe = 1'b1;
       @(negedge clk);
       uframe = 1'b0;
       last_q = MaxQhs;
       while (!xreq_valid) @(negedge clk);
-      check(xreq == r, "the same request again");
+      check(xreq == r || starts != starts_seen, "the same request again");
       return;
     end
     transactions++;
+    if ($urandom_range(5) == 0) begin
+      serve_error(q, t, expect_len, max_packet);
+      return;
+    end
     if (t.pid == QtdPidIn) begin
       for (int unsigned i = 0; i < 1024; i++) begin
         // Also where the packet doesn't reach
@@ -488,6 +602,7 @@ module usb_ehci_async_tb;
     @(negedge clk);
     addr_set = 1'b0;
     enable   = 1'b1;
+    starts++;
     last_q   = MaxQhs;  // none yet
   endtask
 
@@ -516,7 +631,7 @@ module usb_ehci_async_tb;
   task automatic stop();
     enable = 1'b0;
     for (int unsigned i = 0; i < 5000 && active; i++) @(negedge clk);
-    check(!active, "it stops");
+    check(!active, "it starts");
   endtask
 
   task automatic compare(string what);
@@ -537,7 +652,7 @@ module usb_ehci_async_tb;
     dma_stop = 1'b0;
   endtask
 
-  // A failed access stops it, wherever it is.
+  // A failed access starts it, wherever it is.
   task automatic test_dma_error(logic only_writes);
     int unsigned count;
     // One with enough to do
@@ -559,7 +674,7 @@ module usb_ehci_async_tb;
       check(!(req_valid && req.we && req.addr < 30'((Base + 32'h2000) >> 2)), "no write-back");
       check(!xreq_valid, "no transaction");
     end
-    check(!active, "it stops after a failed access");
+    check(!active, "it starts after a failed access");
     enable = 1'b0;
     // The device's answer to a transaction under way
     repeat (3000) @(negedge clk);
@@ -571,8 +686,8 @@ module usb_ehci_async_tb;
     repeat (5) @(negedge clk);
     rst_n = 1'b1;
     repeat (5) @(negedge clk);
-    for (int unsigned i = 0; i < 60; i++) begin
-      if (i == 30) begin
+    for (int unsigned i = 0; i < 300; i++) begin
+      if (i == 100) begin
         max_latency = 30;
         stall       = 1'b1;
       end
@@ -591,8 +706,16 @@ module usb_ehci_async_tb;
       wait_done();
       stop();
       compare($sformatf("list %0d", i));
+      check(usbints == want_usbints && usberrints == want_usberrints,
+            $sformatf("%0d and %0d interrupts, not %0d and %0d", usbints, usberrints, want_usbints,
+                      want_usberrints));
     end
-    check(completed > 100 && transactions > 500, "enough of all");
+    check(completed > 1000 && halts > 100 && transactions > 2500,
+          $sformatf("%0d qTDs, %0d halts, %0d transactions", completed, halts, transactions));
+    check(answers[QtdPidSetup][PidNak] != 0 && answers[QtdPidSetup][PidNyet] != 0 &&
+          answers[QtdPidOut][PidMData] != 0 && answers[QtdPidOut][PidData0] != 0 &&
+          answers[QtdPidIn][PidAck] != 0 && answers[QtdPidIn][PidNyet] != 0,
+          "each answer that doesn't belong");
     fail_accesses = 1'b1;
     for (int unsigned i = 0; i < 60; i++) test_dma_error(i[0]);
     check(mem_errors == 0, "no rule of TL-UL broken");

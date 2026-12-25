@@ -271,6 +271,11 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
 - **Memory changes only after a transaction.**
   The overlay is written first and the completed qTD's token last, so software that sees the token finds everything else in place.
 - **A transaction that doesn't fit before the next SOF** is offered again in the next microframe, with its payload still in the slot.
+- **Errors (EHCI section 4.15.1):** no answer, a broken one, or one that doesn't belong to the token is a transaction error.
+  It counts down `CERR`, and the queue halts when that reaches 0; a `CERR` of 0 from the start means no limit, and a success sets the count back to 3.
+  A STALL halts the queue at once, and so does babble, which is a packet longer than the endpoint's packet size or than the bytes left.
+  An IN with the wrong data toggle is one that the controller has already, so it is dropped.
+- **Interrupts** are reported after the write-backs they are about.
 - **The wire and memory take turns:** nothing overlaps yet, so bulk throughput depends on the memory's latency and stays well below what high speed allows.
   Fetching the next payload while a transaction is on the wire is a later improvement; the packet buffer has the slots for it.
 
