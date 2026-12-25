@@ -4,8 +4,6 @@
 //
 // The controller without its connection to memory: the tops around it, one for each kind of bus,
 // add that.
-//
-// Still to come are the periodic schedule and split transactions.
 
 `include "prim_assert.sv"
 
@@ -26,6 +24,8 @@ module usb_ehci_core
   input  logic                                      rst_ni,
   input  logic                                      clk_usb_i,  // may stop
   input  logic                                      rst_usb_ni,
+  input  logic                                      clk_usb1_i,  // the second port's PHY
+  input  logic                                      rst_usb1_ni,
   // Scan
   input  logic                                      scan_rst_ni,
   input  prim_mubi_pkg::mubi4_t                     scanmode_i,
@@ -64,7 +64,7 @@ module usb_ehci_core
   input  logic [NumPorts-1:0]                       usb_overcurrent_i
 );
 
-  `ASSERT_INIT(NumPortsValid_A, NumPorts == 1)
+  `ASSERT_INIT(NumPortsValid_A, NumPorts >= 1 && NumPorts <= 2)
   `ASSERT_INIT(NumSlotsValid_A, NumSlots >= 2 && NumSlots <= 8)
   `ASSERT_INIT(IsoLeadValid_A, IsoLead >= 1 && IsoLead <= 7)
 
@@ -143,25 +143,33 @@ module usb_ehci_core
   // Resets //
   ////////////
 
-  // The PHY's clock and reset. In low power mode, which is still to come, the clock may stop.
-  logic phy_running, phy_lost, phy_rst_n, rst_phy_usb_n;
+  // The clock and reset of each port's PHY. In low power mode, which is still to come, the clock
+  // may stop. The first port's clock is that of the whole USB side.
+  logic [NumPorts-1:0] clk_phy, rst_phy_n;
+  logic [NumPorts-1:0] phy_running, phy_lost, phy_rst_n, rst_phy_usb_n;
+  logic [NumPorts-1:0] phy_active;  // the logic on the PHY's clock has left its reset
 
-  usb_ehci_phy_mon u_phy_mon (
-    .clk_i,
-    .rst_ni,
-    .clk_usb_i,
-    .rst_usb_ni,
-    .scan_rst_ni,
-    .scanmode_i,
-    .phy_reset_i  (reg2hw.phy_ctrl.q[0]),
-    .clk_running_o(phy_running),
-    .lost_o       (phy_lost),
-    .low_power_i  (1'b0),
-    .rst_usb_no   (rst_phy_usb_n),
-    .phy_rst_no   (phy_rst_n)
-  );
+  assign clk_phy[0]   = clk_usb_i;
+  assign rst_phy_n[0] = rst_usb_ni;
 
-  assign utmi_rst_n_o = {NumPorts{rst_phy_usb_n}};
+  for (genvar p = 0; p < NumPorts; p++) begin : gen_phy_mon
+    usb_ehci_phy_mon u_phy_mon (
+      .clk_i,
+      .rst_ni,
+      .clk_usb_i    (clk_phy[p]),
+      .rst_usb_ni   (rst_phy_n[p]),
+      .scan_rst_ni,
+      .scanmode_i,
+      .phy_reset_i  (reg2hw.phy_ctrl.q[p]),
+      .clk_running_o(phy_running[p]),
+      .lost_o       (phy_lost[p]),
+      .low_power_i  (1'b0),
+      .rst_usb_no   (rst_phy_usb_n[p]),
+      .phy_rst_no   (phy_rst_n[p])
+    );
+  end
+
+  assign utmi_rst_n_o = rst_phy_usb_n;
 
   logic rst_bus_n, rst_usb_n, usb_active, dma_stop;
 
@@ -169,17 +177,17 @@ module usb_ehci_core
   // has seen it can use PHY_ACC.
   always_comb begin
     hw2reg.phy_status                = '0;
-    hw2reg.phy_status.clk_running.d  = MaxPorts'(phy_running && usb_active);
+    hw2reg.phy_status.clk_running.d  = MaxPorts'(phy_running & phy_active);
     hw2reg.phy_status.clk_running.de = 1'b1;
     hw2reg.phy_status.lost.d         = reg2hw.phy_status.lost.q | MaxPorts'(phy_lost);
-    hw2reg.phy_status.lost.de        = phy_lost;
+    hw2reg.phy_status.lost.de        = (phy_lost != '0);
   end
 
   usb_ehci_reset u_reset (
     .clk_i,
     .rst_ni,
     .clk_usb_i,
-    .rst_usb_ni     (rst_phy_usb_n),
+    .rst_usb_ni     (rst_phy_usb_n[0]),
     .scan_rst_ni,
     .scanmode_i,
     .hc_reset_i     (hc_reset),
@@ -191,36 +199,46 @@ module usb_ehci_core
     .rst_usb_no     (rst_usb_n)
   );
 
+  assign phy_active[0] = usb_active;
+
   ////////////////////////////////
   // Packet buffer and USB side //
   ////////////////////////////////
 
-  usb_ehci_hw2reg_portsc_mreg_t portsc;
-  port_ctrl_t                   port_ctrl;
-  port_state_t                  port_state;
-  logic                         port_disable, conn_change, enable_change;
-  logic [NumPorts-1:0]          overcurrent;
+  usb_ehci_hw2reg_portsc_mreg_t [NumPorts-1:0] portsc;
+  port_ctrl_t                   [NumPorts-1:0] port_ctrl;
+  port_state_t                  [NumPorts-1:0] port_state;
+  logic [NumPorts-1:0] port_disable, conn_change, enable_change, port_changes, overcurrent;
 
-  usb_ehci_portsc #(
-    .RootPortTt(RootPortTt)
-  ) u_portsc (
-    .clk_i,
-    .rst_ni,
-    .hc_reset_i     (hc_reset),
-    .reg2hw_i       (reg2hw.portsc[0]),
-    .hw2reg_o       (portsc),
-    .port_change_o  (port_change),
-    .overcurrent_i  (overcurrent[0]),
-    .port_ctrl_o    (port_ctrl),
-    .port_disable_o (port_disable),
-    .port_state_i   (port_state),
-    .conn_change_i  (conn_change),
-    .enable_change_i(enable_change)
-  );
+  for (genvar p = 0; p < NumPorts; p++) begin : gen_portsc
+    usb_ehci_portsc #(
+      .RootPortTt(RootPortTt)
+    ) u_portsc (
+      .clk_i,
+      .rst_ni,
+      .hc_reset_i     (hc_reset),
+      .reg2hw_i       (reg2hw.portsc[p]),
+      .hw2reg_o       (portsc[p]),
+      .port_change_o  (port_changes[p]),
+      .overcurrent_i  (overcurrent[p]),
+      .port_ctrl_o    (port_ctrl[p]),
+      .port_disable_o (port_disable[p]),
+      .port_state_i   (port_state[p]),
+      .conn_change_i  (conn_change[p]),
+      .enable_change_i(enable_change[p])
+    );
+  end
+  assign port_change = (port_changes != '0);
 
+  // The translator has work only from ports that are not at high speed.
+  logic any_slow;
   always_comb begin
-    hw2reg.portsc    = '0;
-    hw2reg.portsc[0] = portsc;
+    hw2reg.portsc = '0;
+    any_slow      = 1'b0;
+    for (int unsigned p = 0; p < NumPorts; p++) begin
+      hw2reg.portsc[p] = portsc[p];
+      any_slow         = any_slow || (port_state[p].speed != SpeedHigh);
+    end
   end
 
   logic        xreq_valid, xreq_ready, xrsp_valid, xrsp_ready;
@@ -236,13 +254,15 @@ module usb_ehci_core
   xact_rsp_t   usb_xrsp;
   logic        usb_run, usb_halted, usb_frindex_we, usb_uframe, usb_tt_result;
   logic [13:0] usb_frindex_w, usb_frindex;
-  port_ctrl_t  usb_port_ctrl;
-  port_state_t usb_port_state;
-  logic        usb_port_disable, usb_conn_change, usb_enable_change;
+  port_ctrl_t  [NumPorts-1:0] usb_port_ctrl;
+  port_state_t [NumPorts-1:0] usb_port_state;
+  logic        [NumPorts-1:0] usb_port_disable, usb_conn_change, usb_enable_change;
   logic [12:0] usb_buf_raddr, usb_buf_waddr;
   logic [7:0]  usb_buf_rdata, usb_buf_wdata;
   logic        usb_buf_we;
-  utmi_req_t   utmi_req;
+  logic        [NumPorts-1:0] port_rst_n;  // of the port's logic on clk_usb_i
+  utmi_req_t   [NumPorts-1:0] usb_utmi_req, utmi_req;
+  utmi_rsp_t   [NumPorts-1:0] usb_utmi_rsp;
 
   usb_ehci_cdc #(
     .NumPorts(NumPorts)
@@ -316,7 +336,7 @@ module usb_ehci_core
   );
 
   usb_ehci_usb #(
-    .NumPorts  (1),
+    .NumPorts  (NumPorts),
     .RootPortTt(RootPortTt)
   ) u_usb (
     .clk_i          (clk_usb_i),
@@ -339,40 +359,111 @@ module usb_ehci_core
     .frindex_o      (usb_frindex),
     .uframe_o       (usb_uframe),
     .tt_result_o    (usb_tt_result),
-    .port_rst_ni    (rst_usb_n),
+    .port_rst_ni    (port_rst_n),
     .port_ctrl_i    (usb_port_ctrl),
     .port_disable_i (usb_port_disable),
     .port_state_o   (usb_port_state),
     .conn_change_o  (usb_conn_change),
     .enable_change_o(usb_enable_change),
-    .utmi_req_o     (utmi_req),
-    .utmi_rsp_i     (utmi_rsp_i[0])
+    .utmi_req_o     (usb_utmi_req),
+    .utmi_rsp_i     (usb_utmi_rsp)
   );
 
-  always_comb begin
-    utmi_req_o              = '0;
-    utmi_req_o[0]           = utmi_req;
-    utmi_req_o[0].phy_reset = !phy_rst_n;
+  assign port_rst_n[0]   = rst_usb_n;
+  assign utmi_req[0]     = usb_utmi_req[0];
+  assign usb_utmi_rsp[0] = utmi_rsp_i[0];
+
+  // The second port has its own PHY clock. Without that, only its own logic is in reset.
+  if (NumPorts > 1) begin : gen_port1
+    logic rst_cdc_n, up1, active_usb1;
+
+    assign clk_phy[1]   = clk_usb1_i;
+    assign rst_phy_n[1] = rst_usb1_ni;
+
+    // On clk_usb_i the reset begins with the clock too, as the logic around the port goes on.
+    prim_flop_2sync #(
+      .Width(1)
+    ) u_up1 (
+      .clk_i (clk_usb_i),
+      .rst_ni(rst_usb_n),
+      .d_i   (active_usb1),
+      .q_o   (up1)
+    );
+    prim_rst_sync u_rst_usb (
+      .clk_i(clk_usb_i),
+      .d_i  (rst_usb_n && up1),
+      .q_o  (port_rst_n[1]),
+      .scan_rst_ni,
+      .scanmode_i
+    );
+    prim_rst_sync u_rst_usb1 (
+      .clk_i(clk_usb1_i),
+      .d_i  (rst_usb_n && rst_phy_usb_n[1]),
+      .q_o  (rst_cdc_n),
+      .scan_rst_ni,
+      .scanmode_i
+    );
+
+    usb_ehci_utmi_cdc u_utmi_cdc (
+      .clk_i     (clk_usb_i),
+      .rst_ni    (port_rst_n[1]),
+      .utmi_req_i(usb_utmi_req[1]),
+      .utmi_rsp_o(usb_utmi_rsp[1]),
+      .clk_phy_i (clk_usb1_i),
+      .rst_phy_ni(rst_cdc_n),
+      .phy_req_o (utmi_req[1]),
+      .phy_rsp_i (utmi_rsp_i[1])
+    );
+
+    // As usb_active, which usb_ehci_reset has for the first port
+    prim_flop_2sync #(
+      .Width(1)
+    ) u_active_usb1 (
+      .clk_i (clk_usb1_i),
+      .rst_ni(rst_phy_usb_n[1]),
+      .d_i   (1'b1),
+      .q_o   (active_usb1)
+    );
+    prim_flop_2sync #(
+      .Width(1)
+    ) u_active (
+      .clk_i,
+      .rst_ni,
+      .d_i   (active_usb1),
+      .q_o   (phy_active[1])
+    );
+  end else begin : gen_no_port1
+    logic unused_usb1;
+    assign unused_usb1 = clk_usb1_i ^ rst_usb1_ni;
   end
 
-  // USBCMD.HCRESET doesn't reset this, nor the PHY adapter.
-  usb_ehci_hw2reg_phy_acc_mreg_t phy_acc;
+  usb_ehci_hw2reg_phy_acc_mreg_t [NumPorts-1:0] phy_acc;
 
-  usb_ehci_phy_acc u_phy_acc (
-    .clk_i,
-    .rst_ni,
-    .reg2hw_i     (reg2hw.phy_acc[0]),
-    .hw2reg_o     (phy_acc),
-    .usb_active_i (usb_active),
-    .clk_usb_i,
-    .rst_usb_ni   (rst_phy_usb_n),
-    .phy_reg_req_o(phy_reg_req_o[0]),
-    .phy_reg_rsp_i(phy_reg_rsp_i[0])
-  );
+  for (genvar p = 0; p < NumPorts; p++) begin : gen_phy
+    always_comb begin
+      utmi_req_o[p]           = utmi_req[p];
+      utmi_req_o[p].phy_reset = !phy_rst_n[p];
+    end
+
+    // USBCMD.HCRESET doesn't reset this, nor the PHY adapter.
+    usb_ehci_phy_acc u_phy_acc (
+      .clk_i,
+      .rst_ni,
+      .reg2hw_i     (reg2hw.phy_acc[p]),
+      .hw2reg_o     (phy_acc[p]),
+      .usb_active_i (phy_active[p]),
+      .clk_usb_i    (clk_phy[p]),
+      .rst_usb_ni   (rst_phy_usb_n[p]),
+      .phy_reg_req_o(phy_reg_req_o[p]),
+      .phy_reg_rsp_i(phy_reg_rsp_i[p])
+    );
+  end
 
   always_comb begin
-    hw2reg.phy_acc    = '0;
-    hw2reg.phy_acc[0] = phy_acc;
+    hw2reg.phy_acc = '0;
+    for (int unsigned p = 0; p < NumPorts; p++) begin
+      hw2reg.phy_acc[p] = phy_acc[p];
+    end
   end
 
   //////////////////////
@@ -394,7 +485,8 @@ module usb_ehci_core
     .doorbell_i     (doorbell),
     .async_advance_o(async_advance),
     .uframe_i       (uframe),
-    .root_tt_i      (RootPortTt && port_state.speed != SpeedHigh),
+    .root_tt_i      (RootPortTt && any_slow),
+    .root_hub0_i    (NumPorts > 1),
     .tt_result_i    (tt_result),
     .async_addr_i   (reg2hw.asynclistaddr.q),
     .async_addr_we_o(async_addr_we),
@@ -444,7 +536,9 @@ module usb_ehci_core
   always_comb begin
     hw2reg.status               = '0;
     hw2reg.status.usb_active.d  = usb_active;
-    hw2reg.status.power.d       = MaxPorts'(port_ctrl.power);
+    for (int unsigned p = 0; p < NumPorts; p++) begin
+      hw2reg.status.power.d[p] = port_ctrl[p].power;
+    end
     hw2reg.status.overcurrent.d = MaxPorts'(overcurrent);
   end
 

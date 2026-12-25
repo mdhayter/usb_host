@@ -29,6 +29,7 @@ module usb_ehci_async_tb;
   logic         enable = 1'b0;
   logic         uframe = 1'b0;
   logic         root_tt = 1'b0;
+  logic         root_hub0 = 1'b0;
   logic         tt_result = 1'b0;
   logic         active, reclamation, async_advance, addr_we, usbint, usberrint;
   logic         doorbell;
@@ -83,6 +84,7 @@ module usb_ehci_async_tb;
     .async_advance_o(async_advance),
     .uframe_i       (uframe),
     .root_tt_i      (root_tt),
+    .root_hub0_i    (root_hub0),
     .tt_result_i    (tt_result),
     .async_addr_i   (addr_q),
     .async_addr_we_o(addr_we),
@@ -279,6 +281,7 @@ module usb_ehci_async_tb;
     next_page = 0;
     num_qhs   = $urandom_range(MaxQhs, 1);
     root_tt   = ($urandom_range(4) == 0);
+    root_hub0 = 1'($urandom);
     foreach (last_in[i]) last_in[i].len = 0;
     for (int unsigned i = 0; i < 2048; i++) want[i] = $urandom;
     want[widx(Decoy)]     = Decoy;
@@ -305,7 +308,8 @@ module usb_ehci_async_tb;
       linked[q]  = 1'b1;
       want[widx(a)]     = qh_addr((q + 1) % num_qhs) | 32'h2;
       want[widx(a) + 1] = ep;
-      want[widx(a) + 2] = {2'd1, 14'($urandom), 16'h0};  // the hub's port and address
+      // The hub's port and address
+      want[widx(a) + 2] = {2'd1, 7'($urandom), 7'($urandom_range(3) == 0 ? $urandom : 0), 16'h0};
       want[widx(a) + 3] = '0;
       want[widx(a) + 4] = qtd_addr(q, 0);
       want[widx(a) + 5] = 32'h1;
@@ -899,7 +903,7 @@ module usb_ehci_async_tb;
     if ($urandom_range(3) == 0) pulse_uframe();
     if ($urandom_range(7) == 0) pulse_result();
     model_reclamation = 1'b1;
-    still_blocked     = model_blocked;
+    still_blocked     = model_blocked && (!root_hub0 || want[o + 2][22:16] == '0);
     model_blocked     = 1'b0;
     if (stall_next) begin
       stall_next = 1'b0;

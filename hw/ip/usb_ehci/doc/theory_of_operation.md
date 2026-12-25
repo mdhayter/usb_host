@@ -17,7 +17,10 @@ The [architecture](architecture.md) describes each part and the reasons for this
 - `clk_i` and `rst_ni` are the bus side.
 - `clk_usb_i` and `rst_usb_ni` are the USB side: 60 MHz from the PHY.
   The PHY may stop this clock while it is in reset or suspended.
+  With two ports this is the first port's PHY.
   `STATUS.USB_ACTIVE` reads 1 while the USB side is out of reset and its clock runs.
+- `clk_usb1_i` and `rst_usb1_ni` are the second port's PHY, only with two ports.
+  While that PHY is in reset or has no clock, only its own port stops.
 - `USBCMD.HCRESET` resets the controller's state and registers in both domains, but not the PHY, the companion or the block's own registers at 0x0.
 
 ### Address map

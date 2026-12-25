@@ -25,8 +25,10 @@ module usb_ehci_axi
 ) (
   input  logic                                      clk_i,
   input  logic                                      rst_ni,
-  input  logic                                      clk_usb_i,  // the first port's PHY; may stop
+  input  logic                                      clk_usb_i,   // the first port's PHY; may stop
   input  logic                                      rst_usb_ni,
+  input  logic                                      clk_usb1_i,  // the second port's PHY
+  input  logic                                      rst_usb1_ni,
   // Scan
   input  logic                                      scan_rst_ni,
   input  prim_mubi_pkg::mubi4_t                     scanmode_i,
@@ -72,7 +74,7 @@ module usb_ehci_axi
   output logic                                      intr_ehci_o,
   output logic                                      intr_phy_lost_o,
 
-  // Root-hub ports, in the clk_usb_i domain (usb_overcurrent_i is asynchronous)
+  // Root-hub ports, each in its PHY's clock domain (usb_overcurrent_i is asynchronous)
   output utmi_req_t [NumPorts-1:0]                  utmi_req_o,
   input  utmi_rsp_t [NumPorts-1:0]                  utmi_rsp_i,
   output logic [NumPorts-1:0]                       utmi_rst_n_o,  // for the PHY adapter
@@ -118,6 +120,8 @@ module usb_ehci_axi
     .rst_ni,
     .clk_usb_i,
     .rst_usb_ni,
+    .clk_usb1_i,
+    .rst_usb1_ni,
     .scan_rst_ni,
     .scanmode_i,
     .tl_d_i,
@@ -219,6 +223,9 @@ module usb_ehci_axi
   `ASSERT_KNOWN(AlertTxKnown_A, alert_tx_o)
   `ASSERT_KNOWN(IntrEhciKnown_A, intr_ehci_o)
   `ASSERT_KNOWN(IntrPhyLostKnown_A, intr_phy_lost_o)
-  `ASSERT_KNOWN(UtmiReqKnown_A, utmi_req_o, clk_usb_i, !rst_usb_ni)
+  `ASSERT_KNOWN(UtmiReqKnown_A, utmi_req_o[0], clk_usb_i, !rst_usb_ni)
+  if (NumPorts > 1) begin : gen_port1_asserts
+    `ASSERT_KNOWN(UtmiReq1Known_A, utmi_req_o[1], clk_usb1_i, !rst_usb1_ni)
+  end
 
 endmodule

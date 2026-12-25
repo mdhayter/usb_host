@@ -5,8 +5,8 @@
 This document specifies USB_EHCI hardware IP functionality.
 As an IP integrated within the broader Pavona ecosystem, this module conforms to [Pavona's Comportability Specification](../../../doc/contributing/hw/comportability/README.md).
 
-The block is at design stage D0: this specification, the register description and the testplan exist, and of the RTL the link layer of one port and the registers.
-The [architecture](doc/architecture.md) describes how it is to be built.
+The block is at design stage D0: the RTL has the features below but the companion, and has run only in simulation.
+The [architecture](doc/architecture.md) describes how it is built.
 
 ## Features
 

@@ -69,7 +69,8 @@ module usb_ehci_walk
   input  logic               doorbell_i,
   output logic               async_advance_o,  // pulse
   input  logic               uframe_i,        // a microframe begins
-  input  logic               root_tt_i,       // splits are for the root port's translator
+  input  logic               root_tt_i,       // splits are for the root ports' translator,
+  input  logic               root_hub0_i,     // but only those for hub address 0
   input  logic               tt_result_i,     // pulse: it has a result
   // ASYNCLISTADDR: the queue head to read, which this engine moves on
   input  logic [31:5]        addr_i,
@@ -1064,7 +1065,8 @@ module usb_ehci_walk
           // Now it has run.
           if (!per_q) begin
             reclamation_d = 1'b1;
-            blocked_d     = blocked_q && no_answer;
+            blocked_d     = blocked_q && no_answer &&
+                            (!root_hub0_i || qh_q[WordHub][22:16] == '0);
           end
           state_d       = (new_q || reloaded_q || again || (per_q && split) || token_new != token ||
                            nak_cnt_next != qh_q[WordAlt][4:1]) ?

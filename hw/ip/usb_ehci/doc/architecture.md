@@ -4,7 +4,7 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is not complete: `rtl/` runs control and bulk transfers on one port, with devices of every speed on the port and behind hubs, and interrupt transfers with the same devices.
+The block is not complete: `rtl/` runs transfers of all four types on one or two ports, with devices of every speed on the ports and behind hubs.
 The companion is still to come.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
@@ -97,7 +97,8 @@ A second port's UTMI+ interface crosses from its own PHY clock to `clk_usb_i` th
 Each FIFO has the bytes and the changes of the other signals, so that they stay in order: the end of a resume, for example, is a byte and then a change of `OpMode`.
 The two clocks are both 60 MHz within the PHYs' tolerance, so a few entries absorb the drift over a maximum-size packet, and UTMI+'s `TxReady` handshake paces transmit.
 A packet starts at the PHY when its first bytes have arrived, and the crossing keeps the gap between two packets, as the last bytes of the first one may still be on their way when the link has sent it.
-The second port's clock input is added with the second port.
+The second port's clock and reset are the inputs `clk_usb1_i` and `rst_usb1_ni`, which a build with one port doesn't use.
+If only that PHY is lost or in reset, only the second port is reset: its device is disconnected, and the first port goes on.
 While the first port's PHY clock is stopped (in reset, suspended or unpowered), no port can run; a later version could take `clk_usb_i` from a local 60 MHz source instead.
 
 The crossings are:
@@ -786,6 +787,7 @@ Whether Pavona keeps it is for upstream to decide when `usb_ehci` is offered: ke
   `dv/usb_ehci_ulpi_phy.sv` puts a ULPI bus in front of it for the adapter.
   `dv/usb_ehci_port_tb.sv` runs all of these modules together, down to the ULPI bus.
   `dv/usb_ehci_tb.sv` runs the whole controller as a driver would, through its registers and memory, with a device behind the ULPI PHY.
+  `dv/usb_ehci_second_port_tb.sv` does the same with two ports, each with its own PHY clock, down to UTMI+: devices of different speeds at the same time, and a port that is suspended, disabled or loses its device, power or PHY while the other one works on.
 - **FPGA:** Wren and Mocha on the Genesys 2, with high-speed flash drives, hubs, and full- and low-speed keyboards and drives, driven by TinyUSB tests (Wren) and Linux (Mocha).
 
 ## Build plan

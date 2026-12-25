@@ -94,6 +94,8 @@ module usb_ehci_tb;
     .rst_ni                 (rst_n),
     .clk_usb_i              (clk_usb),
     .rst_usb_ni             (rst_n),
+    .clk_usb1_i             (1'b0),
+    .rst_usb1_ni            (1'b0),
     .scan_rst_ni            (1'b1),
     .scanmode_i             (prim_mubi_pkg::MuBi4False),
     .tl_d_i                 (tl_h2d),

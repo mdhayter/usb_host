@@ -81,6 +81,7 @@ module usb_ehci_periodic_tb;
     .async_advance_o(),
     .uframe_i       (uframe),
     .root_tt_i      (root_tt),
+    .root_hub0_i    (1'b0),
     .tt_result_i    (1'b0),
     .async_addr_i   (async_addr_q),
     .async_addr_we_o(async_addr_we),

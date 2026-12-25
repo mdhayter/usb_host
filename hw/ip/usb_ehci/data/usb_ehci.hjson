@@ -27,11 +27,12 @@
 
   // clk_i: the bus side (registers, schedule walkers, DMA). clk_usb_i: the PHY side, 60 MHz from
   // the first port's PHY (UTMI+ 8-bit or the ULPI clock); it may stop while rst_usb_ni is
-  // asserted, as a ULPI PHY's clock does while the PHY is in reset. A second port's own PHY clock
-  // is added with the second port (see ../doc/architecture.md, "Clock domains").
+  // asserted, as a ULPI PHY's clock does while the PHY is in reset. clk_usb1_i: the second port's
+  // PHY, in the same way; not used if NumPorts is 1 (see ../doc/architecture.md, "Clock domains").
   clocking: [
     {clock: "clk_i", reset: "rst_ni", primary: true},
     {clock: "clk_usb_i", reset: "rst_usb_ni"}
+    {clock: "clk_usb1_i", reset: "rst_usb1_ni"}
   ],
   // USBCMD.HCRESET makes a reset of its own in each clock domain.
   scan:       "true",
@@ -151,7 +152,8 @@
     }
   ]
   inter_signal_list: [
-    // Root-hub ports, in the clk_usb_i domain, one element per port.
+    // Root-hub ports, one element per port, each in the domain of its PHY's clock: clk_usb_i for
+    // the first and clk_usb1_i for the second.
     { name:    "utmi_req",
       desc:    '''
                UTMI+ Level 3 signals from the controller to each port's PHY: transmit data and valid, XcvrSelect, TermSelect, OpMode, the D+ and D- pull-downs, SuspendM, the PHY reset, DrvVbus, and the full- and low-speed serial-mode signals (transmit enable, data and SE0) that carry a companion controller's traffic.

@@ -3,7 +3,7 @@
 <!-- BEGIN CMDGEN util/regtool.py --interfaces ./hw/ip/usb_ehci/data/usb_ehci.hjson -->
 Referring to the [Comportable guideline for peripheral device functionality](../../../../doc/contributing/hw/comportability), the module **`usb_ehci`** has the following hardware interfaces defined
 - Primary Clock: **`clk_i`**
-- Other Clocks: **`clk_usb_i`**
+- Other Clocks: **`clk_usb_i`**, **`clk_usb1_i`**
 - Bus Device Interfaces (TL-UL): **`tl_d`**
 - Bus Host Interfaces (TL-UL): **`dma_tl_h`**
 - Peripheral Pins for Chip IO: *none*
