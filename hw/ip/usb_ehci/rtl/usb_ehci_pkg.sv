@@ -238,6 +238,20 @@ package usb_ehci_pkg;
     logic [10:0] len;  // IN: bytes of payload received
   } xact_rsp_t;
 
+  // What a port is told, and what it reports, as levels
+  typedef struct packed {
+    logic power;  // PORTSC.PP
+    logic reset;  // PORTSC.PR as software wrote it
+  } port_ctrl_t;
+
+  typedef struct packed {
+    logic       connected;
+    logic       enabled;
+    logic       reset_busy;   // PORTSC.PR as software reads it
+    usb_speed_e speed;
+    logic [1:0] line_status;  // {D+, D-}
+  } port_state_t;
+
   // A burst of DMA inside the block: 1 to 16 words
   typedef struct packed {
     logic        we;

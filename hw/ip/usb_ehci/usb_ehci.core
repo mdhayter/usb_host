@@ -20,6 +20,7 @@ filesets:
       - rtl/usb_ehci.sv
       - rtl/usb_ehci_axi.sv
       - rtl/usb_ehci_core.sv
+      - rtl/usb_ehci_cdc.sv
       - rtl/usb_ehci_dma_axi.sv
       - rtl/usb_ehci_dma_tlul.sv
       - rtl/usb_ehci_frame_timer.sv
@@ -28,6 +29,7 @@ filesets:
       - rtl/usb_ehci_pktbuf.sv
       - rtl/usb_ehci_port_ctrl.sv
       - rtl/usb_ehci_regs.sv
+      - rtl/usb_ehci_state_sync.sv
       - rtl/usb_ehci_ulpi.sv
       - rtl/usb_ehci_xact.sv
     file_type: systemVerilogSource
