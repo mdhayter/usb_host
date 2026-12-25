@@ -33,6 +33,7 @@ module usb_ehci_usb
   input  logic [13:0] frindex_i,
   output logic [13:0] frindex_o,
   output logic        uframe_o,
+  output logic        tt_result_o,
 
   // Port: see usb_ehci_port_ctrl
   input  port_ctrl_t  port_ctrl_i,
@@ -81,7 +82,7 @@ module usb_ehci_usb
       .enabled_i   (port_state_o.enabled),
       .speed_i     (port_state_o.speed),
       .uframe_i    (uframe_o),
-      .result_o    (),
+      .result_o    (tt_result_o),
       .xreq_valid_o(xreq_valid),
       .xreq_ready_i(xreq_ready),
       .xreq_o      (xreq),
@@ -96,6 +97,7 @@ module usb_ehci_usb
     );
   end else begin : gen_no_tt
     // Only high speed: port control enables the port at no other.
+    assign tt_result_o = 1'b0;
     assign xreq_valid  = req_valid_i;
     assign req_ready_o = xreq_ready;
     assign xreq        = req_i;

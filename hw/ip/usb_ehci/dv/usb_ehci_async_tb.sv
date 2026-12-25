@@ -28,6 +28,8 @@ module usb_ehci_async_tb;
 
   logic         enable = 1'b0;
   logic         uframe = 1'b0;
+  logic         root_tt = 1'b0;
+  logic         tt_result = 1'b0;
   logic         active, reclamation, async_advance, addr_we, usbint, usberrint;
   logic         doorbell;
   logic [31:5]  addr_q, addr;
@@ -76,6 +78,8 @@ module usb_ehci_async_tb;
     .doorbell_i     (doorbell),
     .async_advance_o(async_advance),
     .uframe_i       (uframe),
+    .root_tt_i      (root_tt),
+    .tt_result_i    (tt_result),
     .async_addr_i   (addr_q),
     .async_addr_we_o(addr_we),
     .async_addr_o   (addr),
@@ -270,6 +274,7 @@ module usb_ehci_async_tb;
     qtd_pid_e    pid;
     next_page = 0;
     num_qhs   = $urandom_range(MaxQhs, 1);
+    root_tt   = ($urandom_range(4) == 0);
     foreach (last_in[i]) last_in[i].len = 0;
     for (int unsigned i = 0; i < 2048; i++) want[i] = $urandom;
     want[widx(Decoy)]     = Decoy;
@@ -279,7 +284,7 @@ module usb_ehci_async_tb;
       a          = qh_addr(q);
       count      = $urandom_range(MaxQtds - 1);
       dtc        = 1'($urandom);
-      high[q]    = ($urandom_range(2) != 0);
+      high[q]    = !root_tt && ($urandom_range(2) != 0);
       served[q]  = ($urandom_range(15) != 0);
       pid        = qtd_pid_e'($urandom_range(2));
       max_packet = $urandom_range(3) == 0 ? $urandom_range(1024, 8) : 512;
@@ -473,6 +478,12 @@ module usb_ehci_async_tb;
   // The NAK counters: 0 for wait for the head, 1 for load again, 2 for wait for a start event
   int unsigned model_nak = 0;
   logic        model_sleeps = 1'b0;
+  // The root port's translator had nothing in this pass, and has no result since it began.
+  logic        model_blocked = 1'b0;
+  logic        model_result = 1'b0;
+  logic        still_blocked = 1'b0;  // if this answer is nothing too
+  int unsigned pauses = 0;
+  int unsigned wake_left = 0;        // cycles until it must read a queue head, 0 for any number
   logic        want_xact = 1'b0;     // the last one read must have a transaction
   logic [3:0]  nak_cnt = '0;         // its NAK counter in the engine
   int unsigned fetched_q = 0;
@@ -498,8 +509,20 @@ module usb_ehci_async_tb;
     uframe = 1'b0;
   endtask
 
+  task automatic pulse_result();
+    tt_result    = 1'b1;
+    model_result = 1'b1;
+    if (model_sleeps) begin
+      start_event();
+      wake_left = 100;
+    end
+    @(negedge clk);
+    tt_result = 1'b0;
+  endtask
+
   task automatic fetched(logic [31:0] a);
     int unsigned q;
+    logic        pause;
     logic [15:0] o;
     logic [3:0]  rl;
     q = (a - Base) / 64;
@@ -519,7 +542,11 @@ module usb_ehci_async_tb;
     old_link  = next_link;
     if (q == 0) begin
       head_reads++;
-      if (!model_reclamation) begin
+      pause         = root_tt && model_blocked && !model_result;
+      model_blocked = !pause && model_reclamation;
+      model_result  = 1'b0;
+      if (!model_reclamation || pause) begin
+        pauses      += 32'(model_reclamation);
         model_sleeps = 1'b1;
         sleep_cycles = 0;
         sleep_busy   = 0;
@@ -563,12 +590,18 @@ module usb_ehci_async_tb;
       // Not at its very end, where the engine is a little ahead of what shows here
       if (model_sleeps && quiet_cycles > 5 && sleep_cycles + 20 < SleepCycles && !paused &&
           enable) begin
-        check(!reclamation, "RECLAMATION is 0 in a sleep");
+        check(reclamation == model_reclamation, "RECLAMATION in a sleep");
         if ($urandom_range(3000) == 0) pulse_uframe();
+        else if ($urandom_range(3000) == 0) pulse_result();
       end
       if (model_sleeps && quiet_cycles != 0) sleep_cycles++;
       if (model_sleeps && quiet_cycles == 0) sleep_busy++;
       if (dma_stop) paused = 1'b1;
+      if (qh_read || dma_stop || !enable) wake_left = 0;
+      if (wake_left != 0) begin
+        wake_left--;
+        check(wake_left != 0, "a result ends the sleep");
+      end
       check(active || idle, "no payload is on its way when the schedule has ended");
       if (qh_read) fetched(qh_read_addr);
     end
@@ -633,8 +666,9 @@ module usb_ehci_async_tb;
       // An answer that doesn't belong here
       4, 7, 8: begin
         if (is_in) pid = 1'($urandom) ? PidAck : PidNyet;
-        else if (t.pid == QtdPidSetup && 1'($urandom)) pid = 1'($urandom) ? PidNak : PidNyet;
-        else if (1'($urandom)) pid = ((t.pid == QtdPidOut) && t.ping) ? PidNyet : PidMData;
+        else if (t.pid == QtdPidSetup && $urandom_range(4) != 0) begin
+          pid = 1'($urandom) ? PidNak : PidNyet;
+        end else if (1'($urandom)) pid = ((t.pid == QtdPidOut) && t.ping) ? PidNyet : PidMData;
         fail(q, 1'b0, 1'b0);
       end
       5: begin
@@ -656,7 +690,7 @@ module usb_ehci_async_tb;
       end
       default: begin
         if (t.pid == QtdPidSetup) begin
-          flags.timeout = 1'b1;
+          pid = 1'($urandom) ? PidNak : PidNyet;
           fail(q, 1'b0, 1'b0);
         end else begin
           pid = PidNak;
@@ -702,7 +736,8 @@ module usb_ehci_async_tb;
     if (t.pid != QtdPidIn) check_payload(q, from_slot, expect_len);
     unique case ($urandom_range(7))
       0: begin
-        pid = PidNak;
+        pid           = PidNak;
+        model_blocked = still_blocked;
         if (want[o + 1][31:28] != '0) nak_cnt--;
         write_nak(q);
       end
@@ -784,7 +819,8 @@ module usb_ehci_async_tb;
         end
       end
       default: begin
-        pid = PidNyet;
+        pid           = PidNyet;
+        model_blocked = still_blocked;
         if (t.cerr != '0 && t.pid != QtdPidSetup) want[o + 6][11:10] = 2'd3;
         if (want[o + 1][31:28] != '0) nak_cnt--;
         write_nak(q);
@@ -857,11 +893,23 @@ module usb_ehci_async_tb;
     end
     transactions++;
     if ($urandom_range(3) == 0) pulse_uframe();
+    if ($urandom_range(7) == 0) pulse_result();
     model_reclamation = 1'b1;
+    still_blocked     = model_blocked;
+    model_blocked     = 1'b0;
     if (stall_next) begin
       stall_next = 1'b0;
       fail(q, 1'b1, 1'b0);
       answer(flags, PidStall, 0);
+      return;
+    end
+    if (root_tt && $urandom_range(3) != 0) begin
+      // The translator has no buffer, or no result.
+      model_blocked = still_blocked;
+      if (want[o + 1][31:28] != '0) nak_cnt--;
+      if (t.split && t.cerr != '0 && t.pid != QtdPidSetup) want[o + 6][11:10] = 2'd3;
+      write_nak(q);
+      answer(flags, t.split ? PidNyet : PidNak, 0);
       return;
     end
     if (!high[q]) begin
@@ -968,7 +1016,8 @@ module usb_ehci_async_tb;
     next_link    = {addr_first, 5'd0};
     old_link     = next_link;
     want_xact    = 1'b0;
-    model_sleeps = 1'b1;
+    model_sleeps  = 1'b1;
+    model_blocked = 1'b0;
     start_event();
   endtask
 
@@ -1154,6 +1203,7 @@ module usb_ehci_async_tb;
     lists++;
     // The head has nothing to do, and the next queue head one OUT.
     do build(); while (num_qhs != 2);
+    root_tt = 1'b0;
     o       = widx(qh_addr(1));
     d       = widx(qtd_addr(1, 0));
     high[0]   = 1'b1;
@@ -1310,9 +1360,9 @@ module usb_ehci_async_tb;
           answers[QtdPidOut][PidMData] != 0 && answers[QtdPidOut][PidData0] != 0 &&
           answers[QtdPidIn][PidAck] != 0 && answers[QtdPidIn][PidNyet] != 0,
           "each answer that doesn't belong");
-    check(sleeps > 200 && pings > 100 && doorbells > 100 && revivals > 20,
-          $sformatf("%0d sleeps, %0d PINGs, %0d doorbells, %0d qTDs used again", sleeps, pings,
-                    doorbells, revivals));
+    check(sleeps > 200 && pauses > 50 && pings > 100 && doorbells > 100 && revivals > 20,
+          $sformatf("%0d sleeps, %0d for the translator, %0d PINGs, %0d doorbells, %0d reused",
+                    sleeps, pauses, pings, doorbells, revivals));
     check(start_splits > 500 && complete_splits > 300 && split_errors > 100 && repeats > 30 &&
           stops_in_repeat > 5,
           $sformatf("%0d start- and %0d complete-splits, %0d errors, %0d repeats, %0d stops",

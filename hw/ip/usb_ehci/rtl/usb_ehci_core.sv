@@ -87,7 +87,7 @@ module usb_ehci_core
   );
 
   logic hc_reset, hc_reset_done, run, periodic_en, async_en, doorbell;
-  logic halted, uframe, rollover;
+  logic halted, uframe, rollover, tt_result;
   logic async_active, async_addr_we, async_advance, reclamation;
   logic usbint, usberrint, port_change;
   logic [31:5] async_addr;
@@ -237,7 +237,7 @@ module usb_ehci_core
   logic        usb_xreq_valid, usb_xreq_ready, usb_xrsp_valid, usb_xrsp_ready;
   xact_req_t   usb_xreq;
   xact_rsp_t   usb_xrsp;
-  logic        usb_run, usb_halted, usb_frindex_we, usb_uframe;
+  logic        usb_run, usb_halted, usb_frindex_we, usb_uframe, usb_tt_result;
   logic [13:0] usb_frindex_w, usb_frindex;
   port_ctrl_t  usb_port_ctrl;
   port_state_t usb_port_state;
@@ -266,6 +266,7 @@ module usb_ehci_core
     .frindex_o          (hw2reg.frindex.d),
     .uframe_o           (uframe),
     .rollover_o         (rollover),
+    .tt_result_o        (tt_result),
     .port_ctrl_i        (port_ctrl),
     .port_disable_i     (port_disable),
     .port_state_o       (port_state),
@@ -285,6 +286,7 @@ module usb_ehci_core
     .usb_frindex_o      (usb_frindex_w),
     .usb_frindex_i      (usb_frindex),
     .usb_uframe_i       (usb_uframe),
+    .usb_tt_result_i    (usb_tt_result),
     .usb_port_ctrl_o    (usb_port_ctrl),
     .usb_port_disable_o (usb_port_disable),
     .usb_port_state_i   (usb_port_state),
@@ -338,6 +340,7 @@ module usb_ehci_core
     .frindex_i      (usb_frindex_w),
     .frindex_o      (usb_frindex),
     .uframe_o       (usb_uframe),
+    .tt_result_o    (usb_tt_result),
     .port_ctrl_i    (usb_port_ctrl),
     .port_disable_i (usb_port_disable),
     .port_state_o   (usb_port_state),
@@ -388,6 +391,8 @@ module usb_ehci_core
     .doorbell_i     (doorbell),
     .async_advance_o(async_advance),
     .uframe_i       (uframe),
+    .root_tt_i      (RootPortTt && port_state.speed != SpeedHigh),
+    .tt_result_i    (tt_result),
     .async_addr_i   (reg2hw.asynclistaddr.q),
     .async_addr_we_o(async_addr_we),
     .async_addr_o   (async_addr),

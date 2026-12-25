@@ -15,6 +15,9 @@
 // After a pass over the whole list without a transaction it sleeps, for SleepCycles or until the
 // next microframe.
 //
+// The root port's translator answers at once, while its transaction takes 50 us or more. After a
+// pass in which it had nothing for any queue head the engine sleeps too, until it has a result.
+//
 // A full- or low-speed endpoint is behind a hub, whose translator takes a transaction with a
 // start-split and gives its result to a complete-split (EHCI 1.0 section 4.12.1). Each of the two
 // is a transaction here, and the queue head's SplitXState says which is next. A complete-split that
@@ -37,6 +40,8 @@ module usb_ehci_async
   input  logic               doorbell_i,
   output logic               async_advance_o,  // pulse
   input  logic               uframe_i,        // a microframe begins
+  input  logic               root_tt_i,       // splits are for the root port's translator
+  input  logic               tt_result_i,     // pulse: it has a result
   // ASYNCLISTADDR: the queue head to read, which this engine moves on
   input  logic [31:5]        addr_i,
   output logic               addr_we_o,
@@ -146,6 +151,8 @@ module usb_ehci_async
   nak_state_e        nak_state_q, nak_state_d;
   logic              doorbell_q, doorbell_d;  // it was there before this queue head was read
   logic [SleepWidth-1:0] sleep_q, sleep_d;    // cycles left
+  logic              blocked_q, blocked_d;    // the translator had nothing in this pass
+  logic              result_q, result_d;      // but it has a result since the pass began
   xact_rsp_t         rsp_q, rsp_d;
 
   // The queue head's fields
@@ -341,7 +348,13 @@ module usb_ehci_async
   // EHCI 1.0 section 4.8.5
   logic start_event;
   assign start_event = (state_q == StOff && enable_i) ||
-                       (state_q == StSleep && sleep_q == '0) || (state_q != StOff && uframe_i);
+                       (state_q == StSleep && (sleep_q == '0 || tt_result_i)) ||
+                       (state_q != StOff && uframe_i);
+
+  // It has no buffer, or no result.
+  logic no_answer, pause;
+  assign no_answer = split && (rsp_q.flags == '0) && (rsp_q.pid == (complete ? PidNyet : PidNak));
+  assign pause     = root_tt_i && blocked_q && !result_q && !tt_result_i;
 
   always_comb begin
     state_d         = state_q;
@@ -368,9 +381,10 @@ module usb_ehci_async
     nak_state_d     = nak_state_q;
     doorbell_d      = doorbell_q;
     sleep_d         = sleep_q;
+    blocked_d       = blocked_q;
+    result_d        = result_q || tt_result_i;
     async_advance_o = 1'b0;
     nak_cnt         = qh_q[WordAlt][4:1];
-    // The sleep starts with NakWaitStart too.
     if (start_event && (nak_state_q == NakWaitStart || state_q == StOff)) begin
       nak_state_d = NakWaitHead;
     end
@@ -389,6 +403,7 @@ module usb_ehci_async
         async_advance_o = doorbell_i;
         doorbell_d      = 1'b0;
         failed_d        = 1'b0;
+        blocked_d       = 1'b0;
         ahead_drop      = ahead_valid_q;
         if (enable_i) begin
           state_d = StReadQh;
@@ -426,7 +441,11 @@ module usb_ehci_async
       StCheckQh: begin
         if (!(head && doorbell_q && moving_q)) begin
           if (head) begin
-            reclamation_d = start_event;
+            blocked_d = 1'b1;
+            result_d  = 1'b0;
+            if (!pause) begin
+              reclamation_d = start_event;
+            end
             // The head stays in the list, so what follows it does too.
             async_advance_o = doorbell_q;
             ahead_drop      = doorbell_q && ahead_valid_q;
@@ -442,10 +461,12 @@ module usb_ehci_async
           qh_d[WordAlt][4:1] = nak_cnt;
           reloaded_d         = (nak_cnt != qh_q[WordAlt][4:1]);
 
-          if (head && !reclamation_q && !start_event) begin
-            sleep_d    = SleepWidth'(SleepCycles);
-            doorbell_d = 1'b0;
-            state_d    = StSleep;
+          if (head && ((!reclamation_q && !start_event) || pause)) begin
+            blocked_d   = 1'b0;
+            nak_state_d = NakWaitStart;
+            sleep_d     = SleepWidth'(SleepCycles);
+            doorbell_d  = 1'b0;
+            state_d     = StSleep;
           end else if (eps == 2'd3 || token.halted) begin
             state_d = StNext;
           end else if (token.active) begin
@@ -571,6 +592,7 @@ module usb_ehci_async
           usberrint_d = usberrint;
           // Now it has run.
           reclamation_d = 1'b1;
+          blocked_d     = blocked_q && no_answer;
           state_d       = (new_q || reloaded_q || again || token_next != token ||
                            nak_cnt_next != qh_q[WordAlt][4:1]) ?
                           StWriteQh : StNext;
@@ -671,6 +693,8 @@ module usb_ehci_async
       nak_state_q   <= NakWaitHead;
       doorbell_q    <= 1'b0;
       sleep_q       <= '0;
+      blocked_q     <= 1'b0;
+      result_q      <= 1'b0;
       rsp_q         <= '0;
     end else begin
       state_q       <= state_d;
@@ -694,6 +718,8 @@ module usb_ehci_async
       nak_state_q   <= nak_state_d;
       doorbell_q    <= doorbell_d;
       sleep_q       <= sleep_d;
+      blocked_q     <= blocked_d;
+      result_q      <= result_d;
       rsp_q         <= rsp_d;
     end
   end

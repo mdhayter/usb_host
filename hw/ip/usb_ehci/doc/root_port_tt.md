@@ -184,7 +184,9 @@ TinyUSB does not budget, so more than 16 full- and low-speed interrupt endpoints
 
 On a real bus, a complete-split takes wire time, which paces the asynchronous schedule while a hub's TT is busy.
 Here the answer is immediate, so the schedule engine would read the same queue heads from memory without pause for the 50 us or more that a transaction takes.
-After a walk of the whole asynchronous list in which the translator answered everything with NAK or NYET, the schedule engine therefore waits until the translator finishes a transaction or the next microframe starts.
+After a walk of the whole asynchronous list in which every transaction got a NAK for want of a buffer or a NYET, the schedule engine therefore sleeps, as it does when the list is empty.
+A result of the translator ends the sleep, and so do the next microframe and the end of `AsyncSleepCycles`.
+`USBSTS.RECLAMATION` stays 1 in this sleep, as the list isn't empty.
 
 ### Errors
 
