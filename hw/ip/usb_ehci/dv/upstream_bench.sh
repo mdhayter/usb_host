@@ -11,7 +11,9 @@
 #   is <file>.sv, named after the imported <file>.v, with that file's module name and ports around
 #   the rewritten module in rtl/. Run only if there are wrappers.
 # Fetches the testbench at the imported commit, and LiteX, into build/. Needs git, Python with venv,
-# and Icarus Verilog (iverilog and vvp in PATH).
+# Icarus Verilog (iverilog and vvp in PATH), and a Pavona checkout for its assertion macros: PAVONA
+# names it (default: ../pavona, next to this repository). A failed assertion fails the run. The unit
+# tests can't check them, since Pavona's macros are empty in Verilator.
 set -euo pipefail
 
 die() {
@@ -24,6 +26,10 @@ ip=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 repo=$(cd "$ip/../../.." && pwd)
 build=$repo/build/upstream_bench
 vendored=$repo/hw/vendor/elixir_hls_usb_host/rtl
+pavona=${PAVONA:-$repo/../pavona}
+prim_rtl=$pavona/hw/ip/prim/rtl
+[[ -f $prim_rtl/prim_assert.sv ]] || die "no Pavona checkout at $pavona: set PAVONA"
+prim_rtl=$(cd "$prim_rtl" && pwd)
 for tool in git python3 iverilog vvp; do
   command -v "$tool" > /dev/null || die "no $tool in PATH"
 done
@@ -68,8 +74,8 @@ simulate() {
   # The testbench reads the memories' contents from its directory.
   cp -r "$soc" "$dir"
   cd "$dir"
-  iverilog -g2012 -I . -o bench.vvp "$bench/tb_host_bench.v" "$bench/ulpi_phy_model.v" top.v \
-    "$@" > build.log 2>&1 || {
+  iverilog -g2012 -I . -I "$prim_rtl" -o bench.vvp "$bench/tb_host_bench.v" \
+    "$bench/ulpi_phy_model.v" top.v "$@" > build.log 2>&1 || {
     cat build.log
     return 1
   }
@@ -77,6 +83,9 @@ simulate() {
     tail -20 run.log
     return 1
   }
+  if grep "ASSERT FAILED" run.log; then
+    return 1
+  fi
   diff "$bench/expected.log" bench.log
 }
 

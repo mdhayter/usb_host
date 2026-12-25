@@ -7,6 +7,7 @@ description: "Imported high-speed USB host link layer, the reference for usb_ehc
 filesets:
   files_rtl:
     files:
+      - elixir_hls_usb_host/rtl/usb_hs_chirp.v
       - elixir_hls_usb_host/rtl/usb_sof.v
       - elixir_hls_usb_host/rtl/usb_tx_mux.v
     file_type: verilogSource

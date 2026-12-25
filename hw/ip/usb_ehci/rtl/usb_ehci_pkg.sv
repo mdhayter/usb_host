@@ -40,6 +40,12 @@ package usb_ehci_pkg;
     return data[7:4] == ~data[3:0];
   endfunction
 
+  // LineState of an RX CMD (ULPI 1.1).
+  parameter logic [1:0] LineStateK = 2'b10;
+
+  // ULPI's transmit command that starts a packet without identifier, for a chirp (ULPI 1.1).
+  parameter logic [7:0] TxCmdNoPid = 8'h40;
+
   // ULPI's transmit command that starts a packet with this identifier (ULPI 1.1).
   function automatic logic [7:0] txcmd_packet(pid_e pid);
     return {4'b0100, pid};

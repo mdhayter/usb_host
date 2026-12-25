@@ -61,7 +61,7 @@ A test is a `<name>_tb.core` with a `<name>_tb.sv` in `dv/` that prints `PASS <n
 The output goes to `build/`.
 
 `hw/ip/usb_ehci/dv/upstream_bench.sh` runs the testbench of the project the link layer was imported from, on the imported files and on the rewritten ones that replace them.
-It needs Icarus Verilog (`iverilog` and `vvp` in `PATH`; tested with 14.0 devel, upstream uses 12) and network access the first time, to fetch the testbench and LiteX at fixed commits into `build/`.
+It needs Icarus Verilog (`iverilog` and `vvp` in `PATH`; tested with 14.0 devel, upstream uses 12), the Pavona checkout for its assertion macros, and network access the first time, to fetch the testbench and LiteX at fixed commits into `build/`.
 It takes about 20 seconds.
 See [what it shows](hw/ip/usb_ehci/doc/architecture.md#steps) and what it doesn't.
 

@@ -8,7 +8,9 @@ filesets:
   files_rtl:
     depend:
       - lowrisc:ip:usb_ehci_pkg
+      - lowrisc:prim:assert
     files:
+      - rtl/usb_ehci_chirp.sv
       - rtl/usb_ehci_frame_timer.sv
       - rtl/usb_ehci_tx_arb.sv
     file_type: systemVerilogSource
