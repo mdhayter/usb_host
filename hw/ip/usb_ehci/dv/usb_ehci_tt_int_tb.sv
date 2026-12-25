@@ -45,6 +45,7 @@ module usb_ehci_tt_int_tb;
   logic        stream, stream_open, unused_stream;
   logic [10:0] stream_len;
   assign unused_stream = ^{stream, stream_open, stream_len};
+  logic unused_port;
   usb_ehci_tt u_dut (
     .clk_i       (clk),
     .rst_ni      (rst_n),
@@ -59,12 +60,14 @@ module usb_ehci_tt_int_tb;
     .buf_we_o    (buf_we),
     .buf_waddr_o (buf_waddr),
     .buf_wdata_o (buf_wdata),
+    .pass_i      (speed == SpeedHigh),
     .enabled_i   (enabled),
     .speed_i     (speed),
     .uframe_i    (uframe),
     .uframe_num_i(frindex[2:0]),
     .time_left_i (time_left),
     .result_o    (result),
+    .xport_o     (unused_port),
     .xtime_left_o(xtime_left),
     .xreq_valid_o(xreq_valid),
     .xreq_ready_i(xreq_ready),

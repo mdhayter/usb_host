@@ -18,17 +18,20 @@ module usb_ehci_tt_periodic
 #(
   parameter int unsigned NumEntries = 16,
   parameter int unsigned NumIso = 4,
+  parameter int unsigned NumPorts = 1,
   localparam int unsigned IdxWidth = $clog2(NumEntries),
-  localparam int unsigned IsoWidth = $clog2(NumIso)
+  localparam int unsigned IsoWidth = $clog2(NumIso),
+  localparam int unsigned PortWidth = prim_util_pkg::vbits(NumPorts)
 ) (
   input  logic                clk_i,
   input  logic                rst_ni,
 
-  input  logic                clear_i,       // drop everything
+  input  logic [NumPorts-1:0] clear_i,       // drop everything for these ports
   input  logic                uframe_i,      // a microframe begins
 
   // The split that is looked at: its endpoint, and the entry for that
   input  xact_req_t           req_i,
+  input  logic [PortWidth-1:0] port_i,
   output logic                match_done_o,  // it has a result, which is
   output logic [IdxWidth-1:0] match_idx_o,
   output logic [3:0]          match_pid_o,
@@ -47,6 +50,7 @@ module usb_ehci_tt_periodic
   output logic                run_valid_o,
   output logic [IdxWidth-1:0] run_idx_o,
   output xact_req_t           run_req_o,
+  output logic [PortWidth-1:0] run_port_o,
   output logic [IsoWidth-1:0] run_iso_idx_o,
   output logic [NumIso-1:0]   iso_held_o,    // these wait here, or are on the port
   output logic [15:0]         run_time_o,    // cycles until it must have ended
@@ -75,6 +79,7 @@ module usb_ehci_tt_periodic
     xact_kind_e          kind;
     logic [6:0]          addr;
     logic [3:0]          endp;
+    logic [PortWidth-1:0] port;
     logic                iso;
     logic [IsoWidth-1:0] iso_idx;
     logic                low;
@@ -145,6 +150,7 @@ module usb_ehci_tt_periodic
     run_req_o.low_on_full = run_entry.low;  // unless the port is at low speed too
   end
 
+  assign run_port_o    = run_entry.port;
   assign run_iso_idx_o = run_entry.iso_idx;
   always_comb begin
     iso_held_o = '0;
@@ -215,6 +221,7 @@ module usb_ehci_tt_periodic
                              kind:    req_i.kind,
                              addr:    req_i.addr,
                              endp:    req_i.endp,
+                             port:    port_i,
                              iso:     add_iso_i,
                              iso_idx: add_iso_idx_i,
                              low:     req_i.split.s && !add_iso_i,
@@ -225,8 +232,8 @@ module usb_ehci_tt_periodic
       add_d              = add_q + (IdxWidth+1)'(1);
     end
 
-    if (clear_i) begin
-      for (int unsigned i = 0; i < NumEntries; i++) begin
+    for (int unsigned i = 0; i < NumEntries; i++) begin
+      if (clear_i[entries_d[i].port]) begin
         entries_d[i].state = EntFree;
       end
     end

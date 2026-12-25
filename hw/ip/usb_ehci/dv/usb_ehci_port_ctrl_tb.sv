@@ -138,6 +138,7 @@ module usb_ehci_port_ctrl_tb;
 
     logic       rx_active, rx_valid, rx_end, rx_err, rx_busy;
     logic [7:0] rx_data;
+    logic unused_ready;
     usb_ehci_link u_link (
       .clk_i      (clk),
       .rst_ni     (rst_n),
@@ -148,6 +149,8 @@ module usb_ehci_port_ctrl_tb;
       .src_done_o (src_done[p]),
       .src_abort_o(src_abort[p]),
       .busy_o     (link_busy[p]),
+      .ready_o      (unused_ready),
+      .hold_i       (1'b0),
       .low_on_full_i(1'b0),
       .rx_active_o(rx_active),
       .rx_valid_o (rx_valid),

@@ -420,9 +420,20 @@ It runs whenever the controller runs, so `FRINDEX` advances only then, as EHCI r
 On a port with a full-speed device it sends a full-speed SOF once per frame, where the frame number changes, and with a low-speed device the keep-alive (an EOP), in place of the microframe SOFs.
 
 The first version supports one or two ports (`NumPorts`); the registers have room for eight (`MaxPorts`), so more ports need no change to the register map.
-With two ports, each has its own link, PHY interface and frame timer phase, and they share one transaction engine and one packet buffer.
+With two ports, each has its own link, port control, PHY interface and frame timer (the timers count alike), and they share one transaction engine and one packet buffer.
 EHCI's descriptors do not say which port a device is on, so each transaction goes out on every enabled high-speed port at the same time (EHCI section 1.2.3), and the device addressed answers on its own port.
 The ports therefore share the bandwidth of one bus.
+
+`usb_ehci_fanout` is between the engine and the links of the high-speed ports:
+
+- **Start:** the links start a packet together, when the last of them has kept its gap.
+- **Bytes:** a FIFO of 16 bytes for each port absorbs that the PHYs do not take their bytes in the same cycles, and that a port's bytes may have a clock crossing before them.
+- **End:** for the engine a packet has been sent when the first link has sent it, as a device on that port may answer at once.
+- **A port that fails:** if a PHY breaks a packet off, the other ports still send it.
+  A device on the port that failed does not answer, which is an error like any other missing answer.
+  A port that is not ready within 4 us of another, as when its device does not stop sending, is left out until it is quiet.
+- **Receiving:** the first port with a packet has it to its end.
+
 The root-port transaction translator then has a second instance of the transaction engine (see [root_port_tt.md](root_port_tt.md#transaction-engine-and-link)).
 
 ## Port control and routing
@@ -803,7 +814,6 @@ No estimate is given yet for `usb_ehci` itself; the first will come from synthes
 
 ## Open questions
 
-- With two ports, how the first port's link and the second port's, in its own PHY clock, send the same packet together; to be settled with the second port.
 - The open questions of the root-port transaction translator are in [root_port_tt.md](root_port_tt.md#open-questions).
 
 ## References

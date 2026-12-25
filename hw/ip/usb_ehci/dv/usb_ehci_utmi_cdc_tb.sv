@@ -145,6 +145,7 @@ module usb_ehci_utmi_cdc_tb;
       .tx_abort_i    (src_abort[1])
     );
 
+    logic unused_ready;
     usb_ehci_link u_link (
       .clk_i        (clk),
       .rst_ni       (rst_n),
@@ -155,6 +156,8 @@ module usb_ehci_utmi_cdc_tb;
       .src_done_o   (src_done),
       .src_abort_o  (src_abort),
       .busy_o       (link_busy),
+      .ready_o      (unused_ready),
+      .hold_i       (1'b0),
       .low_on_full_i(1'b0),
       .rx_active_o  (rx_active),
       .rx_valid_o   (rx_valid),

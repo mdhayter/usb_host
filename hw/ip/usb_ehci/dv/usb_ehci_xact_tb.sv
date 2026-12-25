@@ -154,6 +154,7 @@ module usb_ehci_xact_tb;
   );
 
   logic link_busy;
+  logic unused_ready;
   usb_ehci_link u_link (
     .clk_i      (clk),
     .rst_ni     (rst_n),
@@ -164,6 +165,8 @@ module usb_ehci_xact_tb;
     .src_done_o (src_done),
     .src_abort_o(src_abort),
     .busy_o     (link_busy),
+    .ready_o      (unused_ready),
+    .hold_i       (1'b0),
     .low_on_full_i(low_on_full),
     .rx_active_o(rx_active),
     .rx_valid_o (rx_valid),

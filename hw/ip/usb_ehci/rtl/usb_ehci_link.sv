@@ -42,6 +42,10 @@ module usb_ehci_link
   output logic [2:0]      src_done_o,
   output logic [2:0]      src_abort_o,
   output logic            busy_o,        // a packet is on its way
+  // For transactions that several ports send together: a packet of source 2 could start, and it
+  // must still wait
+  output logic            ready_o,
+  input  logic            hold_i,
   // The transaction is one for a low-speed device behind a full-speed hub. High from before its
   // first packet until its answer has come.
   input  logic            low_on_full_i,
@@ -172,6 +176,7 @@ module usb_ehci_link
   assign last_taken = src_ack_o[owner_q] && src_last_i[owner_q];
   assign wait_end   = (wait_q == MaxLineWait);
   assign busy_o     = (state_q != StIdle);
+  assign ready_o    = (state_q == StIdle) && src_valid_i[2] && (pick == 2'd2) && gap_ok;
 
   always_comb begin
     state_d   = state_q;
@@ -186,7 +191,7 @@ module usb_ehci_link
         if (src_valid_i != '0) begin
           owner_d = pick;
           wait_d  = wait_q + 13'd1;
-          if (gap_ok) begin
+          if (gap_ok && !(hold_i && pick == 2'd2)) begin
             wait_d  = '0;
             state_d = StSend;
           end else if (wait_end) begin

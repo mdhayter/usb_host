@@ -19,16 +19,19 @@ module usb_ehci_tt_iso
   import usb_ehci_pkg::*;
 #(
   parameter int unsigned NumEntries = 4,
-  localparam int unsigned IdxWidth = $clog2(NumEntries)
+  parameter int unsigned NumPorts = 1,
+  localparam int unsigned IdxWidth = $clog2(NumEntries),
+  localparam int unsigned PortWidth = prim_util_pkg::vbits(NumPorts)
 ) (
   input  logic                  clk_i,
   input  logic                  rst_ni,
 
-  input  logic                  clear_i,       // drop everything
+  input  logic [NumPorts-1:0]   clear_i,       // drop everything for these ports
   input  logic                  uframe_i,      // a microframe begins
 
   // The split that is looked at, and the entry for it
   input  xact_req_t             req_i,
+  input  logic [PortWidth-1:0]  port_i,
   // A start-split: it can be taken, and begins a transaction
   output logic                  start_ok_o,
   output logic                  start_new_o,
@@ -76,6 +79,7 @@ module usb_ehci_tt_iso
     logic        is_in;
     logic [6:0]  addr;
     logic [3:0]  endp;
+    logic [PortWidth-1:0] port;
     logic        open;   // OUT: the last part has not come yet. IN: nothing is received yet
     logic [10:0] len;    // payload that is there; for an open IN, the most to receive
     logic [10:0] given;  // IN: payload that has been collected
@@ -114,7 +118,7 @@ module usb_ehci_tt_iso
   assign entry = entries_q[match_idx];
 
   logic unused_entry;
-  assign unused_entry = ^{entry.is_in, entry.addr, entry.endp};
+  assign unused_entry = ^{entry.is_in, entry.addr, entry.endp, entry.port};
 
   //////////////////
   // Start-splits //
@@ -220,6 +224,7 @@ module usb_ehci_tt_iso
                                    is_in: is_in,
                                    addr:  req_i.addr,
                                    endp:  req_i.endp,
+                                   port:  port_i,
                                    open:  1'b1,
                                    len:   is_in ? req_i.len : '0,
                                    given: '0,
@@ -232,8 +237,8 @@ module usb_ehci_tt_iso
       entries_d[match_idx].open = !req_i.split.e;
     end
 
-    if (clear_i) begin
-      for (int unsigned i = 0; i < NumEntries; i++) begin
+    for (int unsigned i = 0; i < NumEntries; i++) begin
+      if (clear_i[entries_d[i].port]) begin
         entries_d[i].state = IsoFree;
       end
     end

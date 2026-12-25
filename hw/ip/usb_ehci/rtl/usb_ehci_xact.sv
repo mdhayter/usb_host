@@ -47,7 +47,10 @@ module usb_ehci_xact
   // stuffing and the wait for an answer, and with an SOF that is still on the line when it starts
   parameter logic [18:0] HighOverhead = 19'd300,
   parameter logic [18:0] FullOverhead = 19'd1000,
-  parameter logic [18:0] LowOverhead  = 19'd8000
+  parameter logic [18:0] LowOverhead  = 19'd8000,
+  // An OUT with a stream of payload must end with this time left, for what the link and the PHY
+  // still hold, the CRC16 and the end of the packet, at full speed
+  parameter logic [15:0] CutTime = 16'd500
 ) (
   input  logic         clk_i,
   input  logic         rst_ni,
@@ -99,9 +102,6 @@ module usb_ehci_xact
   // An answer has stopped if no byte comes for this long, with the wait for its start before the
   // first. A byte at low speed takes 374 cycles with bit stuffing.
   localparam logic [10:0] MaxByteCycles = '1;
-  // An OUT with a stream of payload must end now: time for what the link and the PHY still hold,
-  // the CRC16 and the end of the packet, at full speed
-  localparam logic [15:0] CutTime = 16'd500;
 
   typedef enum logic [2:0] {
     StIdle,

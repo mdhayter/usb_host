@@ -26,6 +26,7 @@ filesets:
       - rtl/usb_ehci_dma_axi.sv
       - rtl/usb_ehci_dma_arb.sv
       - rtl/usb_ehci_dma_tlul.sv
+      - rtl/usb_ehci_fanout.sv
       - rtl/usb_ehci_frame_timer.sv
       - rtl/usb_ehci_iso.sv
       - rtl/usb_ehci_link.sv

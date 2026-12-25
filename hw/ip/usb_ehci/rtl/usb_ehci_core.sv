@@ -316,6 +316,7 @@ module usb_ehci_core
   );
 
   usb_ehci_usb #(
+    .NumPorts  (1),
     .RootPortTt(RootPortTt)
   ) u_usb (
     .clk_i          (clk_usb_i),
@@ -338,6 +339,7 @@ module usb_ehci_core
     .frindex_o      (usb_frindex),
     .uframe_o       (usb_uframe),
     .tt_result_o    (usb_tt_result),
+    .port_rst_ni    (rst_usb_n),
     .port_ctrl_i    (usb_port_ctrl),
     .port_disable_i (usb_port_disable),
     .port_state_o   (usb_port_state),
