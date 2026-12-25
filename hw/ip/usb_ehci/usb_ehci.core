@@ -31,6 +31,7 @@ filesets:
       - rtl/usb_ehci_phy_mon.sv
       - rtl/usb_ehci_pktbuf.sv
       - rtl/usb_ehci_port_ctrl.sv
+      - rtl/usb_ehci_portsc.sv
       - rtl/usb_ehci_qtd.sv
       - rtl/usb_ehci_regs.sv
       - rtl/usb_ehci_reset.sv

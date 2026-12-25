@@ -33,14 +33,14 @@
 | usb_ehci.[`PERIODICLISTBASE`](#periodiclistbase) | 0x1034   |        4 | Periodic frame list base address (EHCI 1.0 section 2.3.6), 4 KiB aligned.                                                            |
 | usb_ehci.[`ASYNCLISTADDR`](#asynclistaddr)       | 0x1038   |        4 | Current asynchronous list address (EHCI 1.0 section 2.3.7): the next queue head the controller will run.                             |
 | usb_ehci.[`CONFIGFLAG`](#configflag)             | 0x1060   |        4 | Configure flag (EHCI 1.0 section 2.3.8).                                                                                             |
-| usb_ehci.[`PORTSC_0`](#portsc)                   | 0x1064   |        4 | Port status and control, one per port, numbered from 1 (EHCI 1.0 section 2.3.9).                                                     |
-| usb_ehci.[`PORTSC_1`](#portsc)                   | 0x1068   |        4 | Port status and control, one per port, numbered from 1 (EHCI 1.0 section 2.3.9).                                                     |
-| usb_ehci.[`PORTSC_2`](#portsc)                   | 0x106c   |        4 | Port status and control, one per port, numbered from 1 (EHCI 1.0 section 2.3.9).                                                     |
-| usb_ehci.[`PORTSC_3`](#portsc)                   | 0x1070   |        4 | Port status and control, one per port, numbered from 1 (EHCI 1.0 section 2.3.9).                                                     |
-| usb_ehci.[`PORTSC_4`](#portsc)                   | 0x1074   |        4 | Port status and control, one per port, numbered from 1 (EHCI 1.0 section 2.3.9).                                                     |
-| usb_ehci.[`PORTSC_5`](#portsc)                   | 0x1078   |        4 | Port status and control, one per port, numbered from 1 (EHCI 1.0 section 2.3.9).                                                     |
-| usb_ehci.[`PORTSC_6`](#portsc)                   | 0x107c   |        4 | Port status and control, one per port, numbered from 1 (EHCI 1.0 section 2.3.9).                                                     |
-| usb_ehci.[`PORTSC_7`](#portsc)                   | 0x1080   |        4 | Port status and control, one per port, numbered from 1 (EHCI 1.0 section 2.3.9).                                                     |
+| usb_ehci.[`PORTSC_0`](#portsc)                   | 0x1064   |        4 | Port status and control, one per port (EHCI 1.0 section 2.3.9): PORTSC_0 for port 1, PORTSC_1 for port 2, and so on.                 |
+| usb_ehci.[`PORTSC_1`](#portsc)                   | 0x1068   |        4 | Port status and control, one per port (EHCI 1.0 section 2.3.9): PORTSC_0 for port 1, PORTSC_1 for port 2, and so on.                 |
+| usb_ehci.[`PORTSC_2`](#portsc)                   | 0x106c   |        4 | Port status and control, one per port (EHCI 1.0 section 2.3.9): PORTSC_0 for port 1, PORTSC_1 for port 2, and so on.                 |
+| usb_ehci.[`PORTSC_3`](#portsc)                   | 0x1070   |        4 | Port status and control, one per port (EHCI 1.0 section 2.3.9): PORTSC_0 for port 1, PORTSC_1 for port 2, and so on.                 |
+| usb_ehci.[`PORTSC_4`](#portsc)                   | 0x1074   |        4 | Port status and control, one per port (EHCI 1.0 section 2.3.9): PORTSC_0 for port 1, PORTSC_1 for port 2, and so on.                 |
+| usb_ehci.[`PORTSC_5`](#portsc)                   | 0x1078   |        4 | Port status and control, one per port (EHCI 1.0 section 2.3.9): PORTSC_0 for port 1, PORTSC_1 for port 2, and so on.                 |
+| usb_ehci.[`PORTSC_6`](#portsc)                   | 0x107c   |        4 | Port status and control, one per port (EHCI 1.0 section 2.3.9): PORTSC_0 for port 1, PORTSC_1 for port 2, and so on.                 |
+| usb_ehci.[`PORTSC_7`](#portsc)                   | 0x1080   |        4 | Port status and control, one per port (EHCI 1.0 section 2.3.9): PORTSC_0 for port 1, PORTSC_1 for port 2, and so on.                 |
 | usb_ehci.[`USBMODE`](#usbmode)                   | 0x1088   |        4 | Controller mode, with the root-port transaction translator only (RootPortTt).                                                        |
 
 ## INTR_STATE
@@ -516,7 +516,7 @@ Software sets it after configuring the controller; ports are then routed to this
 |   0    |   rw   |   0x0   | cf     | Configure flag. 1: ports default to this controller. |
 
 ## PORTSC
-Port status and control, one per port, numbered from 1 (EHCI 1.0 section 2.3.9).
+Port status and control, one per port (EHCI 1.0 section 2.3.9): PORTSC_0 for port 1, PORTSC_1 for port 2, and so on.
 Registers for ports above NumPorts read 0 and ignore writes.
 - Reset default: `0x2000`
 - Reset mask: `0xc7ffdff`
@@ -615,7 +615,7 @@ Overcurrent active.
 Port enable change: the port was disabled by an error. Write 1 to clear.
 
 ### PORTSC . ped
-Port enabled. Set by the controller when a port reset ends with a high-speed device attached.
+Port enabled. Set by the controller when a port reset ends with a high-speed device attached, or, with RootPortTt, with a device of any speed.
 Software can clear it but not set it.
 
 ### PORTSC . csc

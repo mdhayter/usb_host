@@ -5,8 +5,8 @@
 // The controller without its connection to memory: the tops around it, one for each kind of bus,
 // add that.
 //
-// So far it has the registers. Behind PORTSC, FRINDEX and the PHY registers there is nothing yet,
-// the ports are off, and nothing asks for DMA.
+// Still to come are the periodic schedule, split transactions, and what is behind the PHY
+// registers.
 
 `include "prim_assert.sv"
 
@@ -87,7 +87,7 @@ module usb_ehci_core
   logic hc_reset, hc_reset_done, run, periodic_en, async_en, doorbell;
   logic halted, uframe, rollover;
   logic async_active, async_addr_we, async_advance, reclamation;
-  logic usbint, usberrint;
+  logic usbint, usberrint, port_change;
   logic [31:5] async_addr;
   logic ehci_irq;
 
@@ -120,7 +120,7 @@ module usb_ehci_core
     .uframe_i          (uframe),
     .usbint_i          (usbint),
     .usberrint_i       (usberrint),
-    .port_change_i     (1'b0),
+    .port_change_i     (port_change),
     .rollover_i        (rollover),
     .async_advance_i   (async_advance),
     .dma_err_i,
@@ -166,11 +166,32 @@ module usb_ehci_core
   // Packet buffer and USB side //
   ////////////////////////////////
 
-  // The port is still off.
-  port_state_t port_state;
-  logic        conn_change;
-  logic        unused_port;
-  assign unused_port = ^{port_state, conn_change};
+  usb_ehci_hw2reg_portsc_mreg_t portsc;
+  port_ctrl_t                   port_ctrl;
+  port_state_t                  port_state;
+  logic                         port_disable, conn_change;
+  logic [NumPorts-1:0]          overcurrent;
+
+  usb_ehci_portsc #(
+    .RootPortTt(RootPortTt)
+  ) u_portsc (
+    .clk_i,
+    .rst_ni,
+    .hc_reset_i    (hc_reset),
+    .reg2hw_i      (reg2hw.portsc[0]),
+    .hw2reg_o      (portsc),
+    .port_change_o (port_change),
+    .overcurrent_i (overcurrent[0]),
+    .port_ctrl_o   (port_ctrl),
+    .port_disable_o(port_disable),
+    .port_state_i  (port_state),
+    .conn_change_i (conn_change)
+  );
+
+  always_comb begin
+    hw2reg.portsc    = '0;
+    hw2reg.portsc[0] = portsc;
+  end
 
   logic        xreq_valid, xreq_ready, xrsp_valid, xrsp_ready;
   xact_req_t   xreq;
@@ -212,8 +233,8 @@ module usb_ehci_core
     .frindex_o         (hw2reg.frindex.d),
     .uframe_o          (uframe),
     .rollover_o        (rollover),
-    .port_ctrl_i       ('0),
-    .port_disable_i    ('0),
+    .port_ctrl_i       (port_ctrl),
+    .port_disable_i    (port_disable),
     .port_state_o      (port_state),
     .conn_change_o     (conn_change),
     .clk_usb_i,
@@ -296,7 +317,6 @@ module usb_ehci_core
     utmi_req_o[0].phy_reset = reg2hw.phy_ctrl.q[0];
   end
 
-  assign hw2reg.portsc     = '0;
   assign hw2reg.phy_acc    = '0;
   assign hw2reg.phy_status = '0;
 
@@ -351,7 +371,6 @@ module usb_ehci_core
   // Status //
   ////////////
 
-  logic [NumPorts-1:0] overcurrent;
   prim_flop_2sync #(
     .Width(NumPorts)
   ) u_overcurrent_sync (
@@ -364,6 +383,7 @@ module usb_ehci_core
   always_comb begin
     hw2reg.status               = '0;
     hw2reg.status.usb_active.d  = usb_active;
+    hw2reg.status.power.d       = MaxPorts'(port_ctrl.power);
     hw2reg.status.overcurrent.d = MaxPorts'(overcurrent);
   end
 

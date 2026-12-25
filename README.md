@@ -11,9 +11,9 @@ Relative links in the documentation that point into Pavona's own `doc/` and `uti
 
 ## Status
 
-Planning.
-The specification, register description, testplan and architecture are written; the RTL has been started.
-The starting point for the link and transaction layers has been imported (`hw/vendor/elixir_hls_usb_host`), unchanged except for SPDX headers.
+Under construction, and tested only in simulation so far.
+`usb_ehci` runs control and bulk transfers with a high-speed device on its one root port, through a ULPI PHY; `hw/ip/usb_ehci/doc/architecture.md` lists what is still to come.
+The starting point for the link and transaction layers was imported (`hw/vendor/elixir_hls_usb_host`), unchanged except for SPDX headers.
 
 ## Layout
 

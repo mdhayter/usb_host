@@ -334,7 +334,7 @@ module usb_ehci_reg_tb;
   } reg_info_t;
 
   // Every register but those with a side effect of a write, which have bits left out here
-  localparam reg_info_t RegInfo [22] = '{
+  localparam reg_info_t RegInfo [23] = '{
     '{USB_EHCI_INTR_STATE_OFFSET,       32'h0,         32'h0},
     '{USB_EHCI_INTR_ENABLE_OFFSET,      32'h0,         32'h3},
     '{USB_EHCI_INTR_TEST_OFFSET,        32'h0,         32'h0},
@@ -355,6 +355,7 @@ module usb_ehci_reg_tb;
     '{USB_EHCI_PERIODICLISTBASE_OFFSET, 32'h0,         32'hffff_f000},
     '{USB_EHCI_ASYNCLISTADDR_OFFSET,    32'h0,         32'hffff_ffe0},
     '{USB_EHCI_CONFIGFLAG_OFFSET,       32'h0,         32'h1},
+    '{USB_EHCI_PORTSC_0_OFFSET,         32'h0,         32'h1000},
     '{USB_EHCI_PORTSC_1_OFFSET,         32'h0,         32'h0},
     '{USB_EHCI_USBMODE_OFFSET,          32'h0,         32'h3}
   };
@@ -365,6 +366,7 @@ module usb_ehci_reg_tb;
       USB_EHCI_INTR_TEST_OFFSET,
       USB_EHCI_ALERT_TEST_OFFSET: return '0;
       USB_EHCI_USBCMD_OFFSET:     return data & ~32'h43;
+      USB_EHCI_PORTSC_0_OFFSET:   return data & ~32'h100;
       default:                    return data;
     endcase
   endfunction
@@ -485,7 +487,13 @@ module usb_ehci_reg_tb;
     overcurrent = 1'b1;
     repeat (5) @(negedge clk);
     check_reg(USB_EHCI_STATUS_OFFSET, 32'h201, "overcurrent");
+    check_reg(USB_EHCI_PORTSC_0_OFFSET, 32'h30, "overcurrent of the port");
     overcurrent = 1'b0;
+    repeat (5) @(negedge clk);
+    check_reg(USB_EHCI_PORTSC_0_OFFSET, 32'h20, "the end of overcurrent");
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, 32'h24);
+    check_reg(USB_EHCI_USBSTS_OFFSET, 32'h4, "a port change");
+    write_reg(USB_EHCI_USBSTS_OFFSET, 32'h4);
     rst_usb_n   = 1'b0;
     repeat (5) @(negedge clk);
     check_reg(USB_EHCI_STATUS_OFFSET, 32'h0, "the USB side in reset");

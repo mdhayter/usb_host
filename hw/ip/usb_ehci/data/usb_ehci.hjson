@@ -741,7 +741,7 @@
     { multireg: {
         name: "PORTSC",
         desc: '''
-              Port status and control, one per port, numbered from 1 (EHCI 1.0 section 2.3.9).
+              Port status and control, one per port (EHCI 1.0 section 2.3.9): PORTSC_0 for port 1, PORTSC_1 for port 2, and so on.
               Registers for ports above NumPorts read 0 and ignore writes.
               ''',
         count: "MaxPorts",
@@ -768,7 +768,7 @@
           { bits: "2",
             name: "ped",
             desc: '''
-                  Port enabled. Set by the controller when a port reset ends with a high-speed device attached.
+                  Port enabled. Set by the controller when a port reset ends with a high-speed device attached, or, with RootPortTt, with a device of any speed.
                   Software can clear it but not set it.
                   ''',
             resval: "0"

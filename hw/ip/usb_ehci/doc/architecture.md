@@ -4,7 +4,7 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is not complete: `rtl/` has all the layers for one port, but of the schedules only the first part of the asynchronous one, and the port can't be switched on yet.
+The block is not complete: `rtl/` runs control and bulk transfers of high-speed devices on one port, and the periodic schedule, split transactions, the root-port transaction translator, suspend and the companion are still to come.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -281,7 +281,7 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
 - **NAKs (section 4.9):** each NAK counts down `NakCnt`, and at 0 the queue head is passed over until the counters are loaded from `RL` again, in the first full pass after a microframe or a sleep.
   They also start from `RL` again whenever the transfer goes on, which EHCI recommends only for a NYET.
 - **PING (section 4.11):** after a NAK, a NYET or an error for an OUT, the engine asks with a PING, for which it fetches no payload, before it sends the next one.
-- **The wire and memory take turns:** nothing overlaps yet, so bulk throughput depends on the memory's latency and stays well below what high speed allows.
+- **The wire and memory take turns:** nothing overlaps yet, so bulk throughput depends on the memory's latency and stays well below what high speed allows: about 25 Mbyte/s in `dv/usb_ehci_tb.sv`, where a 50 MHz TL-UL memory answers after 5 to 10 cycles.
   Fetching the next payload while a transaction is on the wire is a later improvement; the packet buffer has the slots for it.
 
 ### Caching
@@ -381,6 +381,8 @@ Each port has a state machine following EHCI section 4.2 and USB 2.0 section 11.
 
 `usb_ehci_port_ctrl` has the states up to enabled; suspend, resume, the test modes and the companion are still to come.
 It drives all of the port's UTMI+ control signals.
+`usb_ehci_portsc`, on the bus clock, is the register in front of it: the change bits, port power and overcurrent.
+Bits of `PORTSC` for what is still to come read 0, among them `PEDC`, which needs a check for a device that still sends at the end of a microframe.
 
 - **Connect:** J or K on `LineState` for 2.5 us while the port is powered; `PORTSC.LS` shows the line so that software can recognise a low-speed device (K) before reset.
 - **Reset:** `PORTSC.PR` drives SE0.
@@ -391,6 +393,9 @@ It drives all of the port's UTMI+ control signals.
 - **Disconnect at high speed:** UTMI+ `HostDisconnect`, which the PHY takes from its envelope detector during SOF EOPs, for two microframes: a single wrong RX CMD, which the imported project saw on the USB3300, must not end a connection.
 - **Disconnect at full and low speed:** SE0 for 2.25 us (USB 2.0 asks for 2 to 2.5 us).
   When software disables a high-speed port, SE0 counts only after 4 ms, since the device needs 3 ms to go back to its full-speed pull-up.
+- **Loss of the PHY:** when its clock stops or the USB side is reset, the device's connection ends with `CSC`, and `PP` stays 1, so that the port starts again with the PHY.
+- **Overcurrent:** `usb_overcurrent_i` turns `PP` off, as EHCI section 4.2.5 allows, and `PP` can't be set while it lasts.
+  A short pulse is enough, so the power switch must filter out the inrush current of a device, as the usual ones do.
 - **Suspend and resume:** SOFs stop on a suspended port; resume (K) is driven by `PORTSC.FPR` or detected from the device, and ends with the low-speed EOP that returns the port to high speed.
 - **Test modes:** `PORTSC.PTC` drives the USB 2.0 test patterns.
 
@@ -699,6 +704,7 @@ Whether Pavona keeps it is for upstream to decide when `usb_ehci` is offered: ke
   Those of the link layer (step 3) use one model of a UTMI+ PHY with a high-, full- or low-speed device behind it, `dv/usb_ehci_utmi_device.sv`.
   `dv/usb_ehci_ulpi_phy.sv` puts a ULPI bus in front of it for the adapter.
   `dv/usb_ehci_port_tb.sv` runs all of these modules together, down to the ULPI bus.
+  `dv/usb_ehci_tb.sv` runs the whole controller as a driver would, through its registers and memory, with a device behind the ULPI PHY.
 - **FPGA:** Wren and Mocha on the Genesys 2, with high-speed flash drives, hubs, and full- and low-speed keyboards and drives, driven by TinyUSB tests (Wren) and Linux (Mocha).
 
 ## Build plan

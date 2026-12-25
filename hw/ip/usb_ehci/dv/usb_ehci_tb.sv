@@ -1,0 +1,768 @@
+// Copyright Mark Hayter.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Test of the whole controller (run.sh), used through its registers and memory as a driver would:
+// usb_ehci with the ULPI adapter, a ULPI PHY and a device behind it, and a memory on TL-UL. The
+// device has a device descriptor, SET_ADDRESS, a bulk OUT endpoint and a bulk IN endpoint that
+// returns what the other one got. The bus clock is 50 MHz against the PHY's 60 MHz.
+//
+// It connects, resets and enables the port, reads the descriptor, moves bulk data and measures its
+// rate, and then goes through what ends a connection. Prints PASS or FAIL.
+
+module usb_ehci_tb;
+  import usb_ehci_pkg::*;
+  import usb_ehci_reg_pkg::*;
+
+  localparam int unsigned Words = 65536;
+  localparam logic [31:0] Base = 32'h1000_0000;
+  localparam int unsigned BulkBytes = 16384;     // of one qTD
+  localparam int unsigned ResetCycles = 300_000;  // of clk: 6 ms
+  localparam int unsigned UframeCycles = 6250;    // of clk
+
+  // USBSTS
+  localparam logic [31:0] StsInt = 32'h1;
+  localparam logic [31:0] StsErr = 32'h2;
+  localparam logic [31:0] StsPcd = 32'h4;
+  localparam logic [31:0] StsHse = 32'h10;
+  localparam logic [31:0] StsIaa = 32'h20;
+  // USBCMD, with an interrupt threshold of one microframe
+  localparam logic [31:0] CmdRun = 32'h1_0001;
+  localparam logic [31:0] CmdAsync = 32'h20;
+  localparam logic [31:0] CmdDoorbell = 32'h40;
+  // PORTSC
+  localparam logic [31:0] Ccs = 32'h1;
+  localparam logic [31:0] Csc = 32'h2;
+  localparam logic [31:0] Ped = 32'h4;
+  localparam logic [31:0] Oca = 32'h10;
+  localparam logic [31:0] Occ = 32'h20;
+  localparam logic [31:0] Pr = 32'h100;
+  localparam logic [31:0] LsK = 32'h400;
+  localparam logic [31:0] LsJ = 32'h800;
+  localparam logic [31:0] Pp = 32'h1000;
+
+  int unsigned errors = 0;
+  logic        clk, clk_usb;
+  logic        rst_n = 1'b0;
+  logic        rst_usb_n = 1'b0;
+
+  initial begin
+    clk = 1'b0;
+    forever #6 clk = !clk;
+  end
+  initial begin
+    clk_usb = 1'b0;
+    forever #5 clk_usb = !clk_usb;
+  end
+
+  task automatic check(logic ok, string what);
+    if (!ok) begin
+      errors++;
+      if (errors < 30) $display("ERROR at %0t: %s", $time, what);
+    end
+  endtask
+
+  ////////////////////
+  // The controller //
+  ////////////////////
+
+  tlul_pkg::tl_h2d_t tl_h2d, dma_h2d;
+  tlul_pkg::tl_d2h_t tl_d2h, dma_d2h;
+  prim_alert_pkg::alert_tx_t [NumAlerts-1:0] alert_tx;
+  logic              intr_ehci, intr_phy_lost;
+  logic              overcurrent = 1'b0;
+  utmi_req_t         utmi_req;
+  utmi_rsp_t         utmi_rsp;
+  logic              comp_dp, comp_dn, comp_d, comp_oc;
+
+  usb_ehci u_dut (
+    .clk_i                  (clk),
+    .rst_ni                 (rst_n),
+    .clk_usb_i              (clk_usb),
+    .rst_usb_ni             (rst_usb_n),
+    .scan_rst_ni            (1'b1),
+    .scanmode_i             (prim_mubi_pkg::MuBi4False),
+    .tl_d_i                 (tl_h2d),
+    .tl_d_o                 (tl_d2h),
+    .dma_tl_h_o             (dma_h2d),
+    .dma_tl_h_i             (dma_d2h),
+    .alert_rx_i             ({NumAlerts{prim_alert_pkg::ALERT_RX_DEFAULT}}),
+    .alert_tx_o             (alert_tx),
+    .intr_ehci_o            (intr_ehci),
+    .intr_phy_lost_o        (intr_phy_lost),
+    .utmi_req_o             (utmi_req),
+    .utmi_rsp_i             (utmi_rsp),
+    .usb_overcurrent_i      (overcurrent),
+    .companion_tx_d_i       (1'b0),
+    .companion_tx_se0_i     (1'b0),
+    .companion_tx_oe_i      (1'b0),
+    .companion_rx_dp_o      (comp_dp),
+    .companion_rx_dn_o      (comp_dn),
+    .companion_rx_d_o       (comp_d),
+    .companion_power_i      (1'b0),
+    .companion_overcurrent_o(comp_oc)
+  );
+
+  usb_ehci_tl_host u_host (
+    .clk_i (clk),
+    .rst_ni(rst_n),
+    .tl_o  (tl_h2d),
+    .tl_i  (tl_d2h)
+  );
+
+  int unsigned mem_reads, mem_writes, mem_most, mem_errors;
+  usb_ehci_tl_mem #(
+    .Words(Words),
+    .Base (Base)
+  ) u_mem (
+    .clk_i        (clk),
+    .rst_ni       (rst_n),
+    .tl_i         (dma_h2d),
+    .tl_o         (dma_d2h),
+    .min_latency_i(5),
+    .max_latency_i(10),
+    .stall_i      (1'b0),
+    .err_en_i     (1'b0),
+    .err_addr_i   ('0),
+    .break_rsp_i  (1'b0),
+    .break_data_i (1'b0),
+    .reads_o      (mem_reads),
+    .writes_o     (mem_writes),
+    .most_o       (mem_most),
+    .errors_o     (mem_errors)
+  );
+
+  ////////////////////////
+  // The PHY and device //
+  ////////////////////////
+
+  utmi_req_t   phy_req;
+  utmi_rsp_t   phy_rsp;
+  logic        dir, nxt, stp, reg_done;
+  logic [7:0]  link_data, link_oe, phy_data, reg_rdata;
+  int unsigned phy_resets, rx_cmds, interrupted, bus_errors;
+
+  usb_ehci_ulpi #(
+    .PhyCfg(UlpiPhyTusb1210)
+  ) u_ulpi (
+    .clk_i         (clk_usb),
+    .rst_ni        (rst_usb_n),
+    .utmi_req_i    (utmi_req),
+    .utmi_rsp_o    (utmi_rsp),
+    .reg_req_i     (1'b0),
+    .reg_we_i      (1'b0),
+    .reg_addr_i    ('0),
+    .reg_wdata_i   ('0),
+    .reg_done_o    (reg_done),
+    .reg_rdata_o   (reg_rdata),
+    .ulpi_dir_i    (dir),
+    .ulpi_nxt_i    (nxt),
+    .ulpi_data_i   (phy_data),
+    .ulpi_data_o   (link_data),
+    .ulpi_data_oe_o(link_oe),
+    .ulpi_stp_o    (stp)
+  );
+
+  logic        host_busy, host_pkt, dev_busy, high_speed;
+  usb_ehci_ulpi_phy u_phy (
+    .clk_i         (clk_usb),
+    .rst_ni        (rst_usb_n),
+    .ulpi_dir_o    (dir),
+    .ulpi_nxt_o    (nxt),
+    .ulpi_stp_i    (stp),
+    .ulpi_data_i   (link_data),
+    .ulpi_data_oe_i(link_oe[7]),
+    .ulpi_data_o   (phy_data),
+    .utmi_req_o    (phy_req),
+    .utmi_rsp_i    (phy_rsp),
+    .host_busy_i   (host_busy),
+    .noise_i       (1'b0),
+    .break_i       (1'b0),
+    .dead_i        (1'b0),
+    .resets_o      (phy_resets),
+    .rx_cmds_o     (rx_cmds),
+    .interrupted_o (interrupted),
+    .errors_o      (bus_errors)
+  );
+
+  logic        attach = 1'b0;
+  usb_speed_e  speed = SpeedHigh;
+  logic        dev_send = 1'b0;
+  int unsigned dev_len = 0;
+  int unsigned host_len, host_gap, resets, keep_alives, broken_rules;
+  usb_ehci_utmi_device u_device (
+    .clk_i        (clk_usb),
+    .rst_ni       (rst_usb_n),
+    .utmi_req_i   (phy_req),
+    .utmi_rsp_o   (phy_rsp),
+    .attach_i     (attach),
+    .speed_i      (speed),
+    .stall_i      (1'b0),
+    .host_busy_o  (host_busy),
+    .host_pkt_o   (host_pkt),
+    .host_len_o   (host_len),
+    .host_gap_o   (host_gap),
+    .dev_send_i   (dev_send),
+    .dev_len_i    (dev_len),
+    .dev_err_i    (1'b0),
+    .dev_busy_o   (dev_busy),
+    .high_speed_o (high_speed),
+    .resets_o     (resets),
+    .keep_alives_o(keep_alives),
+    .errors_o     (broken_rules)
+  );
+
+  logic unused_bits;
+  assign unused_bits = ^{alert_tx, comp_dp, comp_dn, comp_d, comp_oc, mem_writes,
+                         mem_most, reg_done, reg_rdata, link_oe[6:0], rx_cmds, interrupted,
+                         host_gap, dev_busy, resets, keep_alives};
+
+  localparam int unsigned DescLen = 18;
+  localparam logic [7:0] DevDesc [DescLen] = '{
+    8'd18, 8'd1, 8'h00, 8'h02, 8'h00, 8'h00, 8'h00, 8'd64, 8'h34, 8'h12, 8'h78, 8'h56, 8'h00,
+    8'h01, 8'd1, 8'd2, 8'd3, 8'd1};
+  localparam logic [3:0] EndpOut = 4'd1;
+  localparam logic [3:0] EndpIn = 4'd2;
+
+  logic        dev_nak = 1'b0;         // some NAKs and NYETs
+  logic [6:0]  dev_addr = '0;
+  logic [6:0]  dev_addr_next = '0;
+  logic [7:0]  dev_fifo [$];           // from the OUT endpoint to the IN endpoint
+  logic [15:0] dev_toggles = '0;       // the next data PID of each endpoint
+  int unsigned out_bytes = 0;
+  int unsigned in_bytes = 0;
+  int unsigned naks = 0;
+  int unsigned nyets = 0;
+  int unsigned pings = 0;
+  int unsigned not_for_us = 0;
+
+  // Sends the first len bytes of dev_data, after a high-speed device's delay.
+  task automatic answer(int unsigned len);
+    repeat ($urandom_range(20, 8)) @(negedge clk_usb);
+    dev_len  = len;
+    dev_send = 1'b1;
+    @(negedge clk_usb);
+    dev_send = 1'b0;
+  endtask
+
+  task automatic handshake(pid_e pid);
+    u_device.dev_data[0] = pid_byte(pid);
+    if (pid == PidNak) naks++;
+    if (pid == PidNyet) nyets++;
+    answer(1);
+  endtask
+
+  // Sends bytes as a data packet, and returns if an ACK came for it.
+  task automatic data_packet(logic toggle, logic [7:0] bytes [$], output logic acked);
+    logic [15:0] crc;
+    int unsigned waited;
+    crc                  = '1;
+    u_device.dev_data[0] = pid_byte(toggle ? PidData1 : PidData0);
+    foreach (bytes[i]) begin
+      u_device.dev_data[i + 1] = bytes[i];
+      crc                      = crc16_byte(crc, bytes[i]);
+    end
+    u_device.dev_data[bytes.size() + 1] = ~crc[7:0];
+    u_device.dev_data[bytes.size() + 2] = ~crc[15:8];
+    answer(bytes.size() + 3);
+    waited = 0;
+    while (!host_pkt && waited < 32'(bytes.size()) + 400) begin
+      @(negedge clk_usb);
+      waited++;
+    end
+    acked = host_pkt && host_len == 1 && u_device.host_data[0] == pid_byte(PidAck);
+    check(acked, "the host's ACK");
+  endtask
+
+  // The device. A control transfer's data stage is empty or the device descriptor.
+  initial begin
+    logic [7:0]  setup [8];
+    logic [7:0]  bytes [$];
+    logic [7:0]  pid;
+    logic [3:0]  endp, bit_idx;
+    logic        acked, toggle;
+    int unsigned ctrl_left, ctrl_pos;
+    ctrl_left = 0;
+    ctrl_pos  = 0;
+    forever begin
+      @(negedge clk_usb);
+      if (!high_speed) begin
+        dev_addr      = '0;
+        dev_addr_next = '0;
+        dev_toggles   = '0;
+        dev_fifo      = {};
+      end else if (host_pkt && host_len == 3 && u_device.host_data[0] != pid_byte(PidSof) &&
+                   u_device.host_data[1][6:0] != dev_addr) begin
+        // For another device: a SETUP, with its data packet
+        not_for_us++;
+        @(negedge clk_usb);
+        while (!host_pkt) @(negedge clk_usb);
+      end else if (host_pkt && u_device.host_data[0] != pid_byte(PidSof)) begin
+        pid  = u_device.host_data[0];
+        endp = {u_device.host_data[2][2:0], u_device.host_data[1][7]};
+        check(host_len == 3 &&
+              u_device.host_data[2][7:3] == crc5_token({endp, dev_addr}), "a token");
+        bit_idx = endp;
+        toggle  = dev_toggles[bit_idx];
+        if (pid == pid_byte(PidPing)) begin
+          pings++;
+          check(endp == EndpOut, "the endpoint of a PING");
+          handshake(dev_nak && ($urandom_range(2) == 0) ? PidNak : PidAck);
+        end else if (pid == pid_byte(PidIn)) begin
+          bytes = {};
+          if (endp == '0) begin
+            for (int unsigned i = 0; i < ctrl_left && i < 64; i++) begin
+              bytes.push_back(DevDesc[ctrl_pos + i]);
+            end
+            data_packet(toggle, bytes, acked);
+            if (acked) begin
+              ctrl_pos       += 32'(bytes.size());
+              ctrl_left      -= 32'(bytes.size());
+              dev_toggles[0]  = !toggle;
+              dev_addr        = dev_addr_next;
+            end
+          end else if (dev_fifo.size() == 0 || (dev_nak && ($urandom_range(3) == 0))) begin
+            check(endp == EndpIn, "the endpoint of an IN");
+            handshake(PidNak);
+          end else begin
+            for (int unsigned i = 0; i < 512 && i < 32'(dev_fifo.size()); i++) begin
+              bytes.push_back(dev_fifo[i]);
+            end
+            data_packet(toggle, bytes, acked);
+            if (acked) begin
+              foreach (bytes[i]) void'(dev_fifo.pop_front());
+              in_bytes             += 32'(bytes.size());
+              dev_toggles[bit_idx]  = !toggle;
+            end
+          end
+        end else begin
+          check(pid == pid_byte(PidOut) || pid == pid_byte(PidSetup), "a PID");
+          @(negedge clk_usb);
+          while (!host_pkt) @(negedge clk_usb);
+          if (pid == pid_byte(PidSetup)) begin
+            check(endp == '0 && host_len == 11 && u_device.host_data[0] == pid_byte(PidData0),
+                  "a SETUP");
+            foreach (setup[i]) setup[i] = u_device.host_data[i + 1];
+            dev_toggles[0] = 1'b1;
+            ctrl_pos       = 0;
+            ctrl_left      = 0;
+            if (setup[1] == 8'd6) begin
+              ctrl_left = (setup[6] < 8'(DescLen)) ? 32'(setup[6]) : DescLen;
+            end else begin
+              check(setup[1] == 8'd5, "a request");
+              dev_addr_next = setup[2][6:0];
+            end
+            handshake(PidAck);
+          end else if (endp == '0) begin
+            check(host_len == 3 && u_device.host_data[0] == pid_byte(PidData1), "a status stage");
+            handshake(PidAck);
+          end else if (dev_nak && ($urandom_range(3) == 0)) begin
+            handshake(PidNak);
+          end else begin
+            check(endp == EndpOut && u_device.host_data[0] ==
+                  pid_byte(toggle ? PidData1 : PidData0), "a data packet");
+            for (int unsigned i = 1; i + 2 < host_len; i++) begin
+              dev_fifo.push_back(u_device.host_data[i]);
+            end
+            out_bytes            += host_len - 3;
+            dev_toggles[bit_idx]  = !toggle;
+            handshake(dev_nak && ($urandom_range(3) == 0) ? PidNyet : PidAck);
+          end
+        end
+      end
+    end
+  end
+
+  ////////////////
+  // The driver //
+  ////////////////
+
+  // In memory: three queue heads in a ring, then the qTDs, a page for requests, and the data
+  localparam logic [31:0] QhCtrl = Base;
+  localparam logic [31:0] QhOut = Base + 32'h40;
+  localparam logic [31:0] QhIn = Base + 32'h80;
+  localparam logic [31:0] Qtds = Base + 32'h1000;
+  localparam logic [31:0] Requests = Base + 32'h2000;
+  localparam logic [31:0] OutData = Base + 32'h1_0000;
+  localparam logic [31:0] InData = Base + 32'h2_0000;
+  localparam logic [31:0] Terminate = 32'h1;
+  localparam logic [1:0] TokOut = 2'd0;
+  localparam logic [1:0] TokIn = 2'd1;
+  localparam logic [1:0] TokSetup = 2'd2;
+
+  int unsigned next_qtd = 0;
+  int unsigned reads_halted = 0;
+  int unsigned stops = 0;            // still to come: test_stop has the register port
+
+  function automatic int unsigned index(logic [31:0] a);
+    return (a - Base) >> 2;
+  endfunction
+
+  task automatic write_qh(logic [31:0] qh, logic [31:0] next, logic [6:0] addr, logic [3:0] endp,
+                          logic head, logic from_qtd, logic [10:0] max_packet);
+    u_mem.mem[index(qh)]     = next | 32'h2;
+    u_mem.mem[index(qh) + 1] = {4'd4, 1'b0, max_packet, head, from_qtd, 2'd2, endp, 1'b0,
+                                addr};
+    u_mem.mem[index(qh) + 2] = 32'h4000_0000;
+    u_mem.mem[index(qh) + 3] = '0;
+    u_mem.mem[index(qh) + 4] = Terminate;
+    u_mem.mem[index(qh) + 5] = Terminate;
+    for (int unsigned i = 6; i < 12; i++) u_mem.mem[index(qh) + i] = '0;
+  endtask
+
+  // One more qTD: it returns its address, and the caller links it.
+  task automatic make_qtd(logic [1:0] pid, logic toggle, logic ioc, logic [31:0] data,
+                          logic [14:0] len, output logic [31:0] qtd);
+    qtd      = Qtds + 32'(32 * next_qtd);
+    next_qtd = (next_qtd + 1) % 128;
+    u_mem.mem[index(qtd)]     = Terminate;
+    u_mem.mem[index(qtd) + 1] = Terminate;
+    u_mem.mem[index(qtd) + 2] = {toggle, len, ioc, 3'd0, 2'd3, pid, 8'h80};
+    u_mem.mem[index(qtd) + 3] = data;
+    for (int unsigned i = 1; i < 5; i++) begin
+      u_mem.mem[index(qtd) + 3 + i] = {data[31:12] + 20'(i), 12'h0};
+    end
+  endtask
+
+  // For the control endpoint, which must have nothing to do. The controller may be reading the
+  // queue head, and must not see the new qTD that comes next with the old address.
+  task automatic set_address(logic [6:0] addr);
+    u_mem.mem[index(QhCtrl) + 1][6:0] = addr;
+    repeat (200) @(negedge clk);
+  endtask
+
+  function automatic logic [31:0] status_of(logic [31:0] qtd);
+    return u_mem.mem[index(qtd) + 2];
+  endfunction
+
+  // The ends of a qTD: nothing left to send, or left bytes, and no error
+  task automatic check_done(logic [31:0] qtd, logic [14:0] left, string what);
+    check(status_of(qtd)[30:16] == left && (status_of(qtd)[7:0] & 8'hfe) == '0,
+          $sformatf("%s: the qTD's token is 0x%x", what, status_of(qtd)));
+  endtask
+
+  task automatic read_reg(logic [12:0] offset, output logic [31:0] data);
+    u_host.read(32'(offset), data);
+  endtask
+
+  task automatic write_reg(logic [12:0] offset, logic [31:0] data);
+    u_host.write(32'(offset), data);
+  endtask
+
+  // Waits for the interrupt, checks why it came and clears it.
+  task automatic wait_irq(logic [31:0] want, int unsigned max_cycles, string what);
+    logic [31:0] status;
+    int unsigned waited;
+    waited = 0;
+    while (!intr_ehci && waited < max_cycles) begin
+      @(negedge clk);
+      waited++;
+    end
+    read_reg(USB_EHCI_USBSTS_OFFSET, status);
+    check(intr_ehci && (status & 32'h37) == want,
+          $sformatf("%s: the interrupt is %0d with USBSTS 0x%x", what, intr_ehci, status));
+    write_reg(USB_EHCI_USBSTS_OFFSET, status & 32'h3f);
+    repeat (3) @(negedge clk);
+    check(!intr_ehci, "the interrupt ends");
+  endtask
+
+  task automatic check_port(logic [31:0] want, string what);
+    logic [31:0] got;
+    read_reg(USB_EHCI_PORTSC_0_OFFSET, got);
+    check(got == want, $sformatf("%s: PORTSC is 0x%x, not 0x%x", what, got, want));
+  endtask
+
+  // A device is attached, and the change acknowledged.
+  task automatic connect(usb_speed_e with_speed);
+    logic [31:0] lines;
+    lines  = (with_speed == SpeedLow) ? (LsK | {4'h0, 2'(SpeedLow), 26'h0}) : LsJ;
+    speed  = with_speed;
+    attach = 1'b1;
+    wait_irq(StsPcd, 20_000, "connect");
+    check_port(Pp | Ccs | Csc | lines, "connect");
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Csc);
+    check_port(Pp | Ccs | lines, "CSC cleared");
+  endtask
+
+  task automatic reset_port();
+    logic [31:0] got;
+    logic        unused_got;
+    int unsigned waited;
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Pr);
+    repeat (ResetCycles) @(negedge clk);
+    check_port(Pp | Ccs | Pr | {4'h0, (speed == SpeedLow) ? 2'(SpeedLow) : 2'(SpeedFull), 26'h0},
+               "in reset");
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp);
+    waited = 0;
+    read_reg(USB_EHCI_PORTSC_0_OFFSET, got);
+    while (got[8] && waited < 100_000) begin
+      repeat (50) @(negedge clk);
+      waited += 50;
+      read_reg(USB_EHCI_PORTSC_0_OFFSET, got);
+    end
+    unused_got = ^got;
+    check(waited < 100_000, "the reset ends within 2 ms");
+    check_port(Pp | Ccs | Ped | {4'h0, 2'(speed), 26'h0}, "enabled");
+    check(high_speed == (speed == SpeedHigh), "the device's speed");
+  endtask
+
+  // A control transfer with IN data, or without data if len is 0
+  task automatic control(logic [63:0] request, logic [14:0] len, logic [14:0] left);
+    logic [31:0] qtd [3];
+    u_mem.mem[index(Requests)]     = request[31:0];
+    u_mem.mem[index(Requests) + 1] = request[63:32];
+    make_qtd(TokSetup, 1'b0, 1'b0, Requests, 8, qtd[0]);
+    make_qtd(TokIn, 1'b1, 1'b0, Requests + 32'h100, len, qtd[1]);
+    make_qtd(len == 0 ? TokIn : TokOut, 1'b1, 1'b1, Requests + 32'h200, 0, qtd[2]);
+    u_mem.mem[index(qtd[0])] = (len == 0) ? qtd[2] : qtd[1];
+    // A short packet goes on with the status stage.
+    u_mem.mem[index(qtd[1])]      = qtd[2];
+    u_mem.mem[index(qtd[1]) + 1]  = qtd[2];
+    u_mem.mem[index(QhCtrl) + 4]  = qtd[0];
+    wait_irq(StsInt, 100_000, "a control transfer");
+    check_done(qtd[0], 0, "SETUP");
+    if (len != 0) check_done(qtd[1], left, "the data stage");
+    check_done(qtd[2], 0, "the status stage");
+  endtask
+
+  // Moves count qTDs of BulkBytes to the device and back at the same time, or one after the other.
+  task automatic bulk(int unsigned count, logic together, output int unsigned out_time,
+                      output int unsigned in_time);
+    logic [31:0] qtd, first_out, first_in, last_out, last_in;
+    longint unsigned began;
+    int unsigned bytes_before;
+    first_out = Terminate;
+    first_in  = Terminate;
+    last_out  = QhOut + 32'd16;
+    last_in   = QhIn + 32'd16;
+    for (int unsigned i = 0; i < count * BulkBytes / 4; i++) begin
+      u_mem.mem[index(OutData) + i] = $urandom;
+      u_mem.mem[index(InData) + i]  = '0;
+    end
+    for (int unsigned i = 0; i < count; i++) begin
+      make_qtd(TokOut, 1'b0, i == count - 1, OutData + 32'(i * BulkBytes), 15'(BulkBytes), qtd);
+      if (i == 0) first_out = qtd;
+      else u_mem.mem[index(last_out)] = qtd;
+      last_out = qtd;
+      make_qtd(TokIn, 1'b0, i == count - 1, InData + 32'(i * BulkBytes), 15'(BulkBytes), qtd);
+      if (i == 0) first_in = qtd;
+      else u_mem.mem[index(last_in)] = qtd;
+      last_in = qtd;
+    end
+    bytes_before = in_bytes;
+    began        = $time;
+    u_mem.mem[index(QhOut) + 4] = first_out;
+    if (together) u_mem.mem[index(QhIn) + 4] = first_in;
+    while (status_of(last_out)[7]) @(negedge clk);
+    out_time = 32'($time - began);
+    began    = $time;
+    if (!together) begin
+      wait_irq(StsInt, 1000 * 6, "the bulk OUT");
+      u_mem.mem[index(QhIn) + 4] = first_in;
+    end
+    while (status_of(last_in)[7]) @(negedge clk);
+    in_time = 32'($time - began);
+    while (stops != 0) @(negedge clk);
+    repeat (7000) @(negedge clk);
+    wait_irq(StsInt, 1, "the bulk data");
+    check(in_bytes - bytes_before == count * BulkBytes, "the device's bytes");
+    check_done(last_out, 0, "bulk OUT");
+    check_done(last_in, 0, "bulk IN");
+    for (int unsigned i = 0; i < count * BulkBytes / 4; i++) begin
+      if (u_mem.mem[index(InData) + i] != u_mem.mem[index(OutData) + i]) begin
+        check(1'b0, $sformatf("word %0d of the bulk data", i));
+      end
+    end
+  endtask
+
+  // The doorbell, and a device that doesn't answer
+  task automatic test_events();
+    logic [31:0] qtd, data;
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync | CmdDoorbell);
+    wait_irq(StsIaa, 10_000, "the doorbell");
+    read_reg(USB_EHCI_USBCMD_OFFSET, data);
+    check(data == (CmdRun | CmdAsync), "IAAD ends");
+    set_address(7'd9);
+    make_qtd(TokSetup, 1'b0, 1'b0, Requests, 8, qtd);
+    u_mem.mem[index(QhCtrl) + 4] = qtd;
+    wait_irq(StsErr, 20_000, "no answer");
+    check(status_of(qtd)[30:0] == 31'h0008_0248,
+          $sformatf("no answer: the qTD's token is 0x%x", status_of(qtd)));
+    check(not_for_us == 3, "three attempts");
+    u_mem.mem[index(QhCtrl) + 6] = '0;
+    set_address(7'd5);
+  endtask
+
+  // Stops the controller again and again in a transfer, near the end of a microframe, which must
+  // not lose or repeat anything.
+  task automatic test_stop();
+    logic [31:0] status, frindex, frindex_before;
+    logic        unused_status;
+    while (stops != 0) begin
+      read_reg(USB_EHCI_FRINDEX_OFFSET, frindex_before);
+      frindex = frindex_before;
+      while (frindex == frindex_before) read_reg(USB_EHCI_FRINDEX_OFFSET, frindex);
+      repeat ($urandom_range(UframeCycles, UframeCycles - 700)) @(negedge clk);
+      write_reg(USB_EHCI_USBCMD_OFFSET, (CmdRun & ~32'h1) | CmdAsync);
+      status = '0;
+      while (!status[12]) read_reg(USB_EHCI_USBSTS_OFFSET, status);
+      unused_status = ^status;
+      check(!status[15], "halted with the schedule still active");
+      reads_halted = mem_reads;
+      repeat (1000) @(negedge clk);
+      check(mem_reads == reads_halted, "no DMA when halted");
+      write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync);
+      stops--;
+    end
+  endtask
+
+  // The time is in tenths of a cycle of the PHY's clock.
+  function automatic real mbytes_per_s(int unsigned bytes, int unsigned ticks);
+    return (real'(bytes) * 60.0 * 10.0) / real'(ticks);
+  endfunction
+
+  initial begin
+    logic [31:0] data;
+    int unsigned out_time, in_time, waited;
+    real         out_rate, in_rate;
+    repeat (5) @(negedge clk);
+    rst_n     = 1'b1;
+    rst_usb_n = 1'b1;
+    repeat (100) @(negedge clk);
+
+    // The first steps of the programmer's guide
+    write_reg(USB_EHCI_USBCMD_OFFSET, 32'h2);
+    data = 32'h2;
+    while (data[1]) read_reg(USB_EHCI_USBCMD_OFFSET, data);
+    write_reg(USB_EHCI_USBMODE_OFFSET, 32'h3);
+    write_reg(USB_EHCI_INTR_ENABLE_OFFSET, 32'h3);
+    write_reg(USB_EHCI_USBINTR_OFFSET, StsInt | StsErr | StsPcd | StsHse | StsIaa);
+    write_reg(USB_EHCI_ASYNCLISTADDR_OFFSET, QhCtrl);
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun);
+    write_reg(USB_EHCI_CONFIGFLAG_OFFSET, 32'h1);
+    attach = 1'b1;
+    repeat (2000) @(negedge clk);
+    check_port('0, "no power");
+    attach = 1'b0;
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp);
+    repeat (2000) @(negedge clk);
+    check_port(Pp, "no device");
+    read_reg(USB_EHCI_STATUS_OFFSET, data);
+    check(data == 32'h3, "STATUS.POWER");
+
+    connect(SpeedHigh);
+    reset_port();
+
+    write_qh(QhCtrl, QhOut, 7'd0, 4'd0, 1'b1, 1'b1, 64);
+    write_qh(QhOut, QhIn, 7'd5, EndpOut, 1'b0, 1'b0, 512);
+    write_qh(QhIn, QhCtrl, 7'd5, EndpIn, 1'b0, 1'b0, 512);
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync);
+
+    // GET_DESCRIPTOR for more than there is, then SET_ADDRESS
+    control(64'h0040_0000_0100_0680, 64, 15'(64 - DescLen));
+    for (int unsigned i = 0; i < DescLen; i++) begin
+      check(u_mem.mem[index(Requests) + 64 + i / 4][8 * (i % 4)+:8] == DevDesc[i],
+            "a byte of the descriptor");
+    end
+    control(64'h0000_0000_0005_0500, 0, 0);
+    check(dev_addr == 7'd5, "SET_ADDRESS");
+    set_address(7'd5);
+
+    // Bulk data: one way at a time without NAKs, then with NAKs and NYETs and both directions at
+    // once
+    bulk(3, 1'b0, out_time, in_time);
+    out_rate = mbytes_per_s(3 * BulkBytes, out_time);
+    in_rate  = mbytes_per_s(3 * BulkBytes, in_time);
+    $display("bulk OUT %.1f Mbyte/s, bulk IN %.1f Mbyte/s", out_rate, in_rate);
+    check(out_rate > 15.0 && in_rate > 15.0, "the rate of bulk data");
+    dev_nak = 1'b1;
+    bulk(3, 1'b1, out_time, in_time);
+    test_events();
+    stops = 30;
+    fork
+      test_stop();
+      bulk(3, 1'b1, out_time, in_time);
+    join
+    dev_nak = 1'b0;
+    $display("%0d NAKs, %0d NYETs, %0d PINGs", naks, nyets, pings);
+    check(naks > 20 && nyets > 5 && pings > 10, "enough of each");
+    control(64'h0012_0000_0100_0680, 18, 0);
+
+    // Software disables the port, and a new reset enables it.
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp);
+    repeat (100) @(negedge clk);
+    read_reg(USB_EHCI_PORTSC_0_OFFSET, data);
+    check((data & ~(LsK | LsJ)) == (Pp | Ccs), $sformatf("disabled: PORTSC is 0x%x", data));
+    reset_port();
+    set_address(7'd0);
+    control(64'h0012_0000_0100_0680, 18, 0);
+
+    // The device goes away.
+    attach = 1'b0;
+    wait_irq(StsPcd, 50_000, "disconnect");
+    check_port(Pp | Csc, "disconnect");
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Csc);
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun);
+
+    // The other speeds, for the root-port transaction translator
+    connect(SpeedFull);
+    reset_port();
+    attach = 1'b0;
+    wait_irq(StsPcd, 50_000, "full-speed disconnect");
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Csc);
+    connect(SpeedLow);
+    reset_port();
+
+    // Overcurrent
+    overcurrent = 1'b1;
+    wait_irq(StsPcd, 100, "overcurrent");
+    check_port(Oca | Occ, "overcurrent");
+    repeat (100) @(negedge clk_usb);
+    check(!phy_req.drv_vbus, "the port's power is off");
+    overcurrent = 1'b0;
+    repeat (10) @(negedge clk);
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Occ);
+    check_port('0, "OCC cleared");
+    write_reg(USB_EHCI_USBSTS_OFFSET, StsPcd);
+    attach = 1'b0;
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp);
+    repeat (2000) @(negedge clk);
+
+    // The PHY goes away and comes back, with a device all the time.
+    connect(SpeedHigh);
+    rst_usb_n = 1'b0;
+    wait_irq(StsPcd, 100, "the PHY is lost");
+    check_port(Pp | Csc, "the PHY is lost");
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Csc);
+    rst_usb_n = 1'b1;
+    wait_irq(StsPcd, 20_000, "the PHY is back");
+    check_port(Pp | Ccs | Csc | LsJ, "the PHY is back");
+
+    // HCRESET turns the port off.
+    write_reg(USB_EHCI_USBCMD_OFFSET, 32'h2);
+    data   = 32'h2;
+    waited = 0;
+    while (data[1] && waited < 100) begin
+      read_reg(USB_EHCI_USBCMD_OFFSET, data);
+      waited++;
+    end
+    check_port('0, "after HCRESET");
+    repeat (100) @(negedge clk);
+    check(!phy_req.drv_vbus, "no power after HCRESET");
+
+    check(mem_errors == 0 && bus_errors == 0 && broken_rules == 0 && !intr_phy_lost,
+          "no rule broken");
+    check(phy_resets == 1, "the PHY's resets");  // since its last one
+    if (errors == 0) $display("PASS usb_ehci_tb");
+    else $display("FAIL usb_ehci_tb: %0d errors", errors);
+    $finish;
+  end
+
+  // A test that never ends
+  initial begin
+    #2s;
+    $display("FAIL usb_ehci_tb: timeout");
+    $finish;
+  end
+
+endmodule
