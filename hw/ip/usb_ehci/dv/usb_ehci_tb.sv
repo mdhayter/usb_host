@@ -39,6 +39,8 @@ module usb_ehci_tb;
   localparam logic [31:0] Pedc = 32'h8;
   localparam logic [31:0] Oca = 32'h10;
   localparam logic [31:0] Occ = 32'h20;
+  localparam logic [31:0] Fpr = 32'h40;
+  localparam logic [31:0] Susp = 32'h80;
   localparam logic [31:0] Pr = 32'h100;
   localparam logic [31:0] LsK = 32'h400;
   localparam logic [31:0] LsJ = 32'h800;
@@ -1359,6 +1361,8 @@ module usb_ehci_tb;
     if (eps == SpeedFull) begin
       foreach (SitdLens[i]) test_sitds(SitdLens[i], 14'h0, 1'b0);
     end
+    test_suspend(1'b0);
+    test_suspend(1'b1);
 
     // A device that doesn't answer: the translator tries three times, and then the queue halts.
     dev_silent    = 1'b1;
@@ -1424,6 +1428,42 @@ module usb_ehci_tb;
     repeat (200_000) @(negedge clk);
     check_port(Pp | Ccs | LsJ, "PEDC cleared");
     reset_port();
+  endtask
+
+  // Suspends the port, and resumes it from software or from the device. The schedule is empty.
+  task automatic test_suspend(logic remote);
+    logic [31:0] on, data;
+    int unsigned resumes, waited;
+    on      = Pp | Ccs | Ped | {4'h0, 2'(speed), 26'h0};
+    resumes = u_device.resumes;
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Ped | Susp);
+    data   = '0;
+    waited = 0;
+    while (!data[7] && waited < 1000) begin
+      read_reg(USB_EHCI_PORTSC_0_OFFSET, data);
+      waited++;
+    end
+    check(data == (on | Susp), $sformatf("suspended: PORTSC is 0x%x", data));
+    repeat (5000 * 60) @(negedge clk_usb);
+    check(u_device.suspended, "the device is suspended");
+    if (remote) begin
+      u_device.wake = 1'b1;
+      wait_irq(StsPcd, 6000, "remote wake");
+      repeat (1000 * 60) @(negedge clk_usb);
+      u_device.wake = 1'b0;
+    end else begin
+      write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Ped | Susp | Fpr);
+    end
+    repeat (1000 * 60) @(negedge clk_usb);
+    check_port(on | Susp | Fpr, "a resume");
+    write_reg(USB_EHCI_PORTSC_0_OFFSET, Pp | Ped);
+    repeat (50 * 60) @(negedge clk_usb);
+    check_port(on, "after a resume");
+    check(u_device.resumes == resumes + 1 && !u_device.suspended &&
+          high_speed == (speed == SpeedHigh), "the device after a resume");
+    read_reg(USB_EHCI_USBSTS_OFFSET, data);
+    check(!data[2], "no other port change");
+    control(64'h0012_0000_0100_0680, 18, 0);
   endtask
 
   // Stops the controller again and again in a transfer, near the end of a microframe, which must
@@ -1540,6 +1580,8 @@ module usb_ehci_tb;
     reset_port();
     set_address(7'd0);
     control(64'h0012_0000_0100_0680, 18, 0);
+    test_suspend(1'b0);
+    test_suspend(1'b1);
 
     test_interrupt();
     test_itds();

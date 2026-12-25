@@ -7,8 +7,14 @@
 // high-speed detection handshake, and connects and disconnects. It owns the UTMI+ control signals.
 //
 // The host's part of the handshake (USB 2.0 section 7.1.7.5) starts when the device's chirp, a long
-// K, has ended, and is pairs of K and J until the reset ends. Suspend, resume, test modes and the
-// companion are not there yet.
+// K, has ended, and is pairs of K and J until the reset ends.
+//
+// On a suspended port nothing is sent, and the PHY is at full or low speed, as a high-speed device
+// goes back to its full-speed pull-up (sections 7.1.7.6 and 7.1.7.7). The PHY's clock goes on, so
+// that the device's resume and disconnect are seen. A resume is a K that the port drives until
+// software ends it, also when the device has begun it.
+//
+// The test modes and the companion are not there yet.
 //
 // The chirp is derived from gateware/rtl/usb/usb_hs_chirp.v in
 // github.com/elixir-hls/atomvm-tang25k-usb-host at ed95c0125da7
@@ -27,17 +33,24 @@ module usb_ehci_port_ctrl
   // PORTSC
   input  logic         power_i,         // PP
   input  logic         reset_i,         // PR as software wrote it
+  input  logic         suspend_i,       // see port_ctrl_t
+  input  logic         resume_i,
+  input  logic         idle_i,          // no transaction and no packet is under way
   input  logic         disable_i,       // pulse: software cleared PED
   input  logic         babble_i,        // pulse: the device sends at the end of a (micro)frame
   output logic         connected_o,     // CCS
   output logic         conn_change_o,   // pulse for CSC
-  output logic         enabled_o,       // PED, and SOFs are sent
+  output logic         enabled_o,       // PED
+  output logic         active_o,        // there can be traffic: enabled and not suspended
+  output logic         suspended_o,     // see port_state_t
+  output logic         wake_o,
+  output logic         resuming_o,
   output logic         enable_change_o, // pulse for PEDC: babble_i disabled the port
   output logic         reset_busy_o,    // PR as software reads it, until the reset has ended
   output usb_speed_e   speed_o,         // PSPD
   output logic [1:0]   line_status_o,   // LS: {D+, D-}, 0 while enabled
 
-  // To the link: the host's chirp
+  // To the link: the host's chirp, and the K of a resume
   output logic         tx_valid_o,
   output logic [7:0]   tx_data_o,
   output logic         tx_last_o,
@@ -52,6 +65,7 @@ module usb_ehci_port_ctrl
   // Times in cycles of 60 MHz, with the sections and names of USB 2.0
   // J or K before a device is connected, and the end of a reset is seen: 2.5 us (7.1.7.3, TDCNN)
   localparam logic [18:0] ConnectCycles = 19'd150;
+  // A device's K for a resume is as long as this too, and is answered within 100 us (EHCI 4.3.1).
   // SE0 at full and low speed before the device has gone: 2 to 2.5 us (7.1.7.3, TDDIS). The longest
   // SE0 in a packet is 80 cycles.
   localparam logic [18:0] DisconnectCycles = 19'd135;
@@ -76,8 +90,12 @@ module usb_ehci_port_ctrl
   // The longest wait for a device's J or K when a reset ends at full or low speed: 500 us. EHCI
   // gives a reset 2 ms to end (2.3.9).
   localparam logic [18:0] ResetEndCycles = 19'd30_000;
+  // The low-speed EOP that ends a resume: SE0 for 1.25 to 1.5 us, which is 75 to 90 cycles (7.1.7.7
+  // and table 7-10, TLEOPT). Through ULPI it is about 8 cycles shorter, as the PHY takes the end of
+  // the K before it changes to SE0.
+  localparam logic [18:0] ResumeSe0Cycles = 19'd87;
 
-  typedef enum logic [2:0] {
+  typedef enum logic [3:0] {
     StOff,
     StDisconnected,
     StDisabled,
@@ -85,7 +103,11 @@ module usb_ehci_port_ctrl
     StChirp,
     StChirpEnd,
     StResetEnd,
-    StEnabled
+    StEnabled,
+    StSuspended,
+    StWake,
+    StResume,
+    StResumeEnd
   } state_e;
 
   state_e      state_q, state_d;
@@ -101,16 +123,21 @@ module usb_ehci_port_ctrl
   logic        phase_j_q, phase_j_d;
   logic [1:0]  pairs_q, pairs_d;    // pairs of K and J sent (saturating)
 
-  logic [1:0]  idle_line;
+  logic [1:0]  idle_line, resume_line;
   logic        last_kj;
   // J of a low-speed bus is K in LineState.
-  assign idle_line = low_q ? LineStateK : LineStateJ;
+  assign idle_line   = low_q ? LineStateK : LineStateJ;
+  assign resume_line = low_q ? LineStateJ : LineStateK;
 
   // The host's K and J: three pairs or more, until software ends the reset
   assign last_kj    = phase_j_q && (pairs_q >= 2'd2) && !reset_i;
-  assign tx_valid_o = (state_q == StChirp);
-  assign tx_data_o  = phase_j_q ? 8'hff : 8'h00;
-  assign tx_last_o  = last_kj && (timer_q >= KjCycles - 19'd1);
+  // K for a resume, in the bus's own speed. The device's own K is taken over at once.
+  logic resume_k;
+  assign resume_k   = (state_q == StWake) || (state_q == StResume);
+  assign tx_valid_o = (state_q == StChirp) || resume_k;
+  assign tx_data_o  = (phase_j_q && !resume_k) ? 8'hff : 8'h00;
+  assign tx_last_o  = resume_k ? (state_q == StResume) && !resume_i :
+                                 last_kj && (timer_q >= KjCycles - 19'd1);
 
   // What the filter counts
   always_comb begin
@@ -123,6 +150,11 @@ module usb_ehci_port_ctrl
       StEnabled: begin
         filter_on = (speed_q == SpeedHigh) ? host_disconnect_i : (line_state_i == LineStateSe0);
       end
+      StSuspended: begin
+        filter_on = (line_state_i == line_q) &&
+                    ((line_state_i == LineStateSe0 && !revert_q) || line_state_i == resume_line);
+      end
+      StResumeEnd:    filter_on = (line_state_i == idle_line) && (timer_q >= ResumeSe0Cycles);
       default:        filter_on = 1'b0;
     endcase
   end
@@ -244,11 +276,65 @@ module usb_ehci_port_ctrl
           revert_d = (speed_q == SpeedHigh);
           speed_d  = low_q ? SpeedLow : SpeedFull;
           state_d  = StDisabled;
+        end else if (suspend_i && idle_i) begin
+          revert_d = (speed_q == SpeedHigh);
+          state_d  = StSuspended;
+        end
+      end
+
+      // No traffic, until software or the device begins a resume
+      StSuspended: begin
+        if (timer_q == RevertCycles) begin
+          revert_d = 1'b0;
+        end
+        if (resume_i) begin
+          state_d = StResume;
+        end else if (filter_q == ConnectCycles && line_q == resume_line) begin
+          state_d = StWake;
+        end else if (filter_q == DisconnectCycles && line_q == LineStateSe0) begin
+          state_d = StDisconnected;
+        end
+      end
+
+      // K, for a device that has begun a resume, until software is told
+      StWake: begin
+        if (resume_i) begin
+          state_d = StResume;
+        end
+      end
+
+      // K, until software ends it
+      StResume: begin
+        if (tx_last_o && tx_ack_i) begin
+          state_d = StResumeEnd;
+        end
+      end
+
+      // SE0, which at high speed is the idle bus. At the other speeds the device's pull-up must
+      // show again.
+      StResumeEnd: begin
+        if (speed_q == SpeedHigh) begin
+          if (timer_q == ResumeSe0Cycles) begin
+            state_d = StEnabled;
+          end
+        end else if (filter_q == ConnectCycles) begin
+          state_d = StEnabled;
+        end else if (timer_q == ResetEndCycles) begin
+          state_d = StDisconnected;
         end
       end
 
       default: state_d = StOff;
     endcase
+
+    if (suspended_o) begin
+      if (reset_i) begin
+        state_d = StReset;
+      end else if (disable_i) begin
+        speed_d = low_q ? SpeedLow : SpeedFull;
+        state_d = StDisabled;
+      end
+    end
 
     if (!power_i) begin
       connected_d = 1'b0;
@@ -297,13 +383,18 @@ module usb_ehci_port_ctrl
 
   assign connected_o   = connected_q;
   assign conn_change_o = (connected_q != connected_d);
-  assign enabled_o     = (state_q == StEnabled);
+  assign active_o      = (state_q == StEnabled);
+  assign suspended_o   = (state_q == StSuspended) || (state_q == StWake) || (state_q == StResume) ||
+                         (state_q == StResumeEnd);
+  assign wake_o        = (state_q == StWake);
+  assign resuming_o    = (state_q == StResume) || (state_q == StResumeEnd);
+  assign enabled_o     = active_o || suspended_o;
   assign reset_busy_o  = (state_q == StReset) || (state_q == StChirp) || (state_q == StChirpEnd) ||
                          (state_q == StResetEnd);
   assign speed_o       = speed_q;
   assign line_status_o = enabled_o ? 2'b00 : {line_state_i[0], line_state_i[1]};
   // Not if a reset, the disconnect or the end of the power came in the same cycle
-  assign enable_change_o = enabled_o && babble_i && (state_d == StDisabled);
+  assign enable_change_o = active_o && babble_i && (state_d == StDisabled);
 
   ///////////////////////////
   // UTMI+ control signals //
@@ -329,6 +420,21 @@ module usb_ehci_port_ctrl
         if (speed_q == SpeedHigh && state_q == StEnabled) begin
           utmi_ctrl_o.xcvr_select = XcvrHigh;
           utmi_ctrl_o.term_select = 1'b0;
+        end else if (low_q) begin
+          utmi_ctrl_o.xcvr_select = XcvrLow;
+        end
+      end
+      StSuspended, StWake, StResume: begin
+        utmi_ctrl_o.xcvr_select = low_q ? XcvrLow : XcvrFull;
+        if (state_q != StSuspended) begin
+          utmi_ctrl_o.op_mode = OpModeRaw;
+        end
+      end
+      StResumeEnd: begin
+        if (speed_q == SpeedHigh || timer_q < ResumeSe0Cycles) begin
+          utmi_ctrl_o.xcvr_select = XcvrHigh;
+          utmi_ctrl_o.term_select = 1'b0;
+          utmi_ctrl_o.op_mode     = (speed_q == SpeedHigh) ? OpModeNormal : OpModeRaw;
         end else if (low_q) begin
           utmi_ctrl_o.xcvr_select = XcvrLow;
         end

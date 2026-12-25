@@ -63,6 +63,8 @@ module usb_ehci_frame_timer_tb;
 
   logic       rx_active, rx_valid, rx_end, rx_err, rx_busy;
   logic [7:0] rx_data;
+  logic link_busy, unused_busy;
+  assign unused_busy = link_busy;
   usb_ehci_link u_link (
     .clk_i      (clk),
     .rst_ni     (rst_n),
@@ -72,6 +74,7 @@ module usb_ehci_frame_timer_tb;
     .src_ack_o  (src_ack),
     .src_done_o (src_done),
     .src_abort_o(src_abort),
+    .busy_o     (link_busy),
     .low_on_full_i(1'b0),
     .rx_active_o(rx_active),
     .rx_valid_o (rx_valid),

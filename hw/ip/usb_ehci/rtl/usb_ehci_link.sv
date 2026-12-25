@@ -41,6 +41,7 @@ module usb_ehci_link
   output logic [2:0]      src_ack_o,
   output logic [2:0]      src_done_o,
   output logic [2:0]      src_abort_o,
+  output logic            busy_o,        // a packet is on its way
   // The transaction is one for a low-speed device behind a full-speed hub. High from before its
   // first packet until its answer has come.
   input  logic            low_on_full_i,
@@ -170,6 +171,7 @@ module usb_ehci_link
 
   assign last_taken = src_ack_o[owner_q] && src_last_i[owner_q];
   assign wait_end   = (wait_q == MaxLineWait);
+  assign busy_o     = (state_q != StIdle);
 
   always_comb begin
     state_d   = state_q;

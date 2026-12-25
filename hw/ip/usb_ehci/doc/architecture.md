@@ -5,7 +5,7 @@ The [theory of operation](theory_of_operation.md) describes the block's behaviou
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
 The block is not complete: `rtl/` runs control and bulk transfers on one port, with devices of every speed on the port and behind hubs, and interrupt transfers with the same devices.
-Suspend and the companion are still to come.
+The USB 2.0 test modes and the companion are still to come.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -427,7 +427,7 @@ The root-port transaction translator then has a second instance of the transacti
 
 Each port has a state machine following EHCI section 4.2 and USB 2.0 section 11.5: powered off, disconnected, disabled, resetting, enabled, suspended, resuming.
 
-`usb_ehci_port_ctrl` has the states up to enabled; suspend, resume, the test modes and the companion are still to come.
+`usb_ehci_port_ctrl` has these states; the test modes and the companion are still to come.
 It drives all of the port's UTMI+ control signals.
 `usb_ehci_portsc`, on the bus clock, is the register in front of it: the change bits, port power and overcurrent.
 Bits of `PORTSC` for what is still to come read 0.
@@ -447,7 +447,16 @@ Bits of `PORTSC` for what is still to come read 0.
 - **Loss of the PHY:** when its clock stops or the USB side is reset, the device's connection ends with `CSC`, and `PP` stays 1, so that the port starts again with the PHY.
 - **Overcurrent:** `usb_overcurrent_i` turns `PP` off, as EHCI section 4.2.5 allows, and `PP` can't be set while it lasts.
   A short pulse is enough, so the power switch must filter out the inrush current of a device, as the usual ones do.
-- **Suspend and resume:** SOFs stop on a suspended port; resume (K) is driven by `PORTSC.FPR` or detected from the device, and ends with the low-speed EOP that returns the port to high speed.
+- **Suspend:** the port is suspended between two packets, when no transaction is under way, and from then on nothing is sent.
+  `PORTSC.SUSPEND` reads 1 when that has happened.
+  The PHY changes to full speed at once, since a high-speed device goes back to its full-speed pull-up after 3 ms.
+  A transaction for a suspended port ends with an error, as for a disabled one, so software must stop the device's transfers first.
+- **The PHY's clock goes on** while the port is suspended: the controller doesn't use the PHY's low power mode, so that it sees a resume and a disconnect without the PHY's help.
+- **Resume:** a K that the port drives from software's write of 1 to `PORTSC.FPR` until its write of 0.
+  A device's own K of 2.5 us (remote wake) is taken over at once, and sets `FPR` and `USBSTS.PCD`.
+  The resume ends with the high-speed terminations, or at the other speeds with SE0 for 1.25 to 1.5 us and the device's pull-up.
+  `SUSPEND` and `FPR` read 1 until then.
+- **The wake enables** of `PORTSC` are stored and do nothing: they choose what wakes a system from a low-power state (EHCI table 4-4), and the controller has no such state.
 - **Test modes:** `PORTSC.PTC` drives the USB 2.0 test patterns.
 
 **Routing to the companion.**

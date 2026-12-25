@@ -55,6 +55,7 @@ module usb_ehci_usb
   logic [7:0]      rx_data;
   logic [15:0]     time_left;
   logic            eof2;
+  logic            port_active, link_busy;
   utmi_req_t       utmi_ctrl;
 
   // Transactions, behind the translator
@@ -82,7 +83,7 @@ module usb_ehci_usb
       .buf_we_o,
       .buf_waddr_o,
       .buf_wdata_o,
-      .enabled_i   (port_state_o.enabled),
+      .enabled_i   (port_active),
       .speed_i     (port_state_o.speed),
       .uframe_i    (uframe_o),
       .uframe_num_i(frindex_o[2:0]),
@@ -136,7 +137,7 @@ module usb_ehci_usb
     .stream_i     (xstream),
     .stream_open_i(xstream_open),
     .stream_len_i (xstream_len),
-    .enabled_i    (port_state_o.enabled),
+    .enabled_i    (port_active),
     .speed_i      (port_state_o.speed),
     .time_left_i  (xtime_left),
     .uframe_i     (frindex_o[2:0]),
@@ -169,7 +170,7 @@ module usb_ehci_usb
     .frindex_i,
     .frindex_o,
     .uframe_start_o(uframe_o),
-    .sof_en_i      (port_state_o.enabled),
+    .sof_en_i      (port_active),
     .speed_i       (port_state_o.speed),
     .time_left_o   (time_left),
     .eof2_o        (eof2),
@@ -189,12 +190,20 @@ module usb_ehci_usb
     .rst_ni,
     .power_i          (port_ctrl_i.power),
     .reset_i          (port_ctrl_i.reset),
+    .suspend_i        (port_ctrl_i.suspend),
+    .resume_i         (port_ctrl_i.resume),
+    // usb_ehci_xact is ready when it has no transaction.
+    .idle_i           (xreq_ready && !src_valid[1] && !link_busy),
     .disable_i        (port_disable_i),
     // Also what began while we sent, which the link hides
     .babble_i         (eof2 && utmi_rsp_i.rx_active),
     .connected_o      (port_state_o.connected),
     .conn_change_o,
     .enabled_o        (port_state_o.enabled),
+    .active_o         (port_active),
+    .suspended_o      (port_state_o.suspended),
+    .wake_o           (port_state_o.wake),
+    .resuming_o       (port_state_o.resuming),
     .enable_change_o,
     .reset_busy_o     (port_state_o.reset_busy),
     .speed_o          (port_state_o.speed),
@@ -217,6 +226,7 @@ module usb_ehci_usb
     .src_ack_o    (src_ack),
     .src_done_o   (src_done),
     .src_abort_o  (src_abort),
+    .busy_o       (link_busy),
     .low_on_full_i(low_on_full),
     .rx_active_o  (rx_active),
     .rx_valid_o   (rx_valid),

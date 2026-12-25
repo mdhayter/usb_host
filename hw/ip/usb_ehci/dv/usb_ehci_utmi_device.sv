@@ -14,12 +14,14 @@
 //   low-speed packets of XcvrSelect 3 have the time of their preamble in front.
 // - The keep-alive: with the low-speed transceiver an SOF is sent as an EOP only (as the USB3300).
 // - HostDisconnect at high speed, in the EOP of an SOF.
-// Not modelled: bits and their stuffing, except as tx_ready going low at random, suspend beyond the
-// change to full speed, resume, OpMode 1 and 3, and the serial mode.
+// - Suspend after 3 ms without a packet, the host's resume and its end, and the device's own.
+// Not modelled: bits and their stuffing, except as tx_ready going low at random, OpMode 1 and 3,
+// and the serial mode.
 //
 // The test reads host_data, the bytes of the host's last packet, and writes dev_data, those of the
-// device's next one, by hierarchical reference. It decides what the device answers. It must check
-// errors_o: the model reports what the host does against the rules, and doesn't fail the test.
+// device's next one, and wake, for the K of a remote wake, by hierarchical reference. It decides
+// what the device answers. It must check errors_o: the model reports what the host does against
+// the rules, and doesn't fail the test.
 
 module usb_ehci_utmi_device
   import usb_ehci_pkg::*;
@@ -81,6 +83,12 @@ module usb_ehci_utmi_device
   // The host's chirps, for the test
   int unsigned kj_pairs, kj_seg, kj_min, kj_max, kj_delay, kj_tail;
   logic        kj_level;    // J
+  // Suspend and resume
+  logic        wake = 1'b0;
+  logic        suspended, was_high, resume_high;
+  int unsigned resumes, k_cnt, se0_cnt;
+  int unsigned quiet_cnt;      // since a packet, or the reset
+  int unsigned resume_cycles;  // of the last resume
 
   utmi_req_t  req;
   logic       hs_xcvr, low_bits, raw, hs_line, present;
@@ -96,7 +104,8 @@ module usb_ehci_utmi_device
   assign tx_on      = (tx_state != TxIdle);
   assign dv_on      = (dv_state != DvIdle);
 
-  logic unused_req;
+  logic unused_resume, unused_req;
+  assign unused_resume = ^{resumes, resume_cycles};
   assign unused_req = ^{req.dp_pulldown, req.dm_pulldown, req.suspend_n, req.phy_reset,
                         req.serial_en, req.serial_tx_oe, req.serial_tx_d, req.serial_tx_se0};
 
@@ -115,13 +124,15 @@ module usb_ehci_utmi_device
       end else if (tx_on || dv_on) begin
         line = LineStateJ;
       end
+    end else if (tx_state == TxRaw) begin
+      line = (req.tx_data[0] != (req.xcvr_select == XcvrLow)) ? LineStateJ : LineStateK;
     end else if (tx_state inside {TxSync, TxTake, TxShift} ||
                  dv_state inside {DvSync, DvData}) begin
       line = keep_alive ? LineStateSe0 : active_line;
     end else if (tx_state == TxSe0 || dv_state == DvSe0) begin
       line = LineStateSe0;
     end else if (present && ds_state != DsHigh) begin
-      line = pull_up;
+      line = wake ? ~pull_up : pull_up;
     end
   end
 
@@ -174,6 +185,14 @@ module usb_ehci_utmi_device
       host_gap_o    <= 0;
       keep_alives_o <= 0;
       errors_o      <= 0;
+      suspended     <= 1'b0;
+      was_high      <= 1'b0;
+      resume_high   <= 1'b0;
+      resumes       <= 0;
+      k_cnt         <= 0;
+      se0_cnt       <= 0;
+      resume_cycles <= 0;
+      quiet_cnt     <= 0;
     end else begin
       host_pkt_o <= 1'b0;
       stall      <= stall_i && ($urandom_range(7) == 0);
@@ -190,6 +209,41 @@ module usb_ehci_utmi_device
         idle_cnt <= idle_cnt + 1;
       end
 
+      // A resume at high speed ends with the high-speed terminations, and at the other speeds with
+      // a low-speed EOP.
+      resume_high <= 1'b0;
+      quiet_cnt   <= (tx_on || dv_on || hs_line) ? 0 : quiet_cnt + 1;
+      if (!present || start_chirp) begin
+        suspended <= 1'b0;
+        was_high  <= 1'b0;
+        k_cnt     <= 0;
+        se0_cnt   <= 0;
+      end else if (ds_state == DsHigh) begin
+        was_high <= 1'b1;
+      end else if (suspended && tx_state == TxRaw && !hs_line) begin
+        k_cnt <= k_cnt + 1;
+        if (line != ~pull_up) begin
+          report_error("a resume that is not K");
+        end
+      end else if (k_cnt != 0) begin
+        if (hs_line) begin
+          se0_cnt <= se0_cnt + 1;
+        end
+        if (hs_line ? was_high : (se0_cnt != 0)) begin
+          if (!was_high && !(se0_cnt inside {[75:90]})) begin
+            report_error($sformatf("SE0 for %0d cycles after a resume", se0_cnt));
+          end
+          resume_high   <= was_high;
+          resume_cycles <= k_cnt;
+          resumes       <= resumes + 1;
+          suspended     <= 1'b0;
+          k_cnt         <= 0;
+          se0_cnt       <= 0;
+        end
+      end else if (ds_state == DsFull && quiet_cnt >= QuietCycles) begin
+        suspended <= 1'b1;
+      end
+
       unique case (tx_state)
         TxIdle: begin
           tx_len     <= 0;
@@ -198,6 +252,9 @@ module usb_ehci_utmi_device
             host_gap_o <= idle_cnt;
             if (dv_on) begin
               report_error("the host sends while the device does");
+            end
+            if (suspended && !raw) begin
+              report_error("a packet for a suspended device");
             end
             if (raw) begin
               tx_state <= TxRaw;
@@ -283,7 +340,7 @@ module usb_ehci_utmi_device
           end
         end
 
-        // A chirp
+        // A chirp or a resume
         TxRaw: begin
           if (!req.tx_valid) begin
             tx_state <= TxIdle;
@@ -442,6 +499,10 @@ module usb_ehci_utmi_device
           DsFull: begin
             if (!quiet) begin
               ds_cnt <= 0;
+            end
+            if (resume_high) begin
+              ds_state <= DsHigh;
+              ds_cnt   <= 0;
             end
           end
           DsChirp: begin

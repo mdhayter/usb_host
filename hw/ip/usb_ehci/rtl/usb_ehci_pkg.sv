@@ -282,13 +282,18 @@ package usb_ehci_pkg;
 
   // What a port is told, and what it reports, as levels
   typedef struct packed {
-    logic power;  // PORTSC.PP
-    logic reset;  // PORTSC.PR as software wrote it
+    logic power;    // PORTSC.PP
+    logic reset;    // PORTSC.PR as software wrote it
+    logic suspend;  // from the write of 1 to PORTSC.SUSPEND until the end of the resume
+    logic resume;   // PORTSC.FPR, from software or as the answer to wake
   } port_ctrl_t;
 
   typedef struct packed {
     logic       connected;
     logic       enabled;
+    logic       suspended;    // PORTSC.SUSPEND, until the resume has ended
+    logic       wake;         // the device has begun a resume, and port_ctrl_t has none yet
+    logic       resuming;     // a resume of port_ctrl_t, until it has ended
     logic       reset_busy;   // PORTSC.PR as software reads it
     usb_speed_e speed;
     logic [1:0] line_status;  // {D+, D-}

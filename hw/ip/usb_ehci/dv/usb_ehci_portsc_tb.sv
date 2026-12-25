@@ -17,6 +17,8 @@ module usb_ehci_portsc_tb;
   localparam logic [31:0] Pedc   = 32'h8;
   localparam logic [31:0] Oca    = 32'h10;
   localparam logic [31:0] Occ    = 32'h20;
+  localparam logic [31:0] Fpr    = 32'h40;
+  localparam logic [31:0] Susp   = 32'h80;
   localparam logic [31:0] Pr     = 32'h100;
   localparam logic [31:0] LsK    = 32'h400;
   localparam logic [31:0] LsJ    = 32'h800;
@@ -146,13 +148,133 @@ module usb_ehci_portsc_tb;
 
   localparam port_state_t Gone = '0;
   localparam port_state_t Full = '{
-    connected: 1'b1, enabled: 1'b0, reset_busy: 1'b0, speed: SpeedFull, line_status: 2'b10};
+    connected: 1'b1, enabled: 1'b0, reset_busy: 1'b0, speed: SpeedFull, line_status: 2'b10,
+    default: '0};
   localparam port_state_t Low = '{
-    connected: 1'b1, enabled: 1'b0, reset_busy: 1'b0, speed: SpeedLow, line_status: 2'b01};
+    connected: 1'b1, enabled: 1'b0, reset_busy: 1'b0, speed: SpeedLow, line_status: 2'b01,
+    default: '0};
   localparam port_state_t Busy = '{
-    connected: 1'b1, enabled: 1'b0, reset_busy: 1'b1, speed: SpeedFull, line_status: 2'b00};
+    connected: 1'b1, enabled: 1'b0, reset_busy: 1'b1, speed: SpeedFull, line_status: 2'b00,
+    default: '0};
   localparam port_state_t High = '{
-    connected: 1'b1, enabled: 1'b1, reset_busy: 1'b0, speed: SpeedHigh, line_status: 2'b00};
+    connected: 1'b1, enabled: 1'b1, reset_busy: 1'b0, speed: SpeedHigh, line_status: 2'b00,
+    default: '0};
+
+  localparam port_state_t Suspended = '{connected: 1'b1, enabled: 1'b1, speed: SpeedHigh,
+                                        suspended: 1'b1, default: '0};
+  localparam port_state_t Woken = '{connected: 1'b1, enabled: 1'b1, speed: SpeedHigh,
+                                    suspended: 1'b1, wake: 1'b1, default: '0};
+  localparam port_state_t Resuming = '{connected: 1'b1, enabled: 1'b1, speed: SpeedHigh,
+                                       suspended: 1'b1, resuming: 1'b1, default: '0};
+  localparam logic [31:0] On = Pp | Ccs | Ped | PsHigh;  // as an enabled port reads
+
+  task automatic check_ctrl(logic suspend, logic resume, string what);
+    check(ctrl[0] == ctrl[1] && ctrl[0].suspend == suspend && ctrl[0].resume == resume,
+          $sformatf("%s: suspend %b, resume %b", what, ctrl[0].suspend, ctrl[0].resume));
+  endtask
+
+  // The port is powered and enabled, and all its change bits are 0.
+  task automatic test_suspend();
+    report(High, 1'b0);
+    expect_value(On, 0, "before the suspend");
+    write(Pp | Ped | Fpr, 1'b0);
+    check_ctrl(1'b0, 1'b0, "FPR of a port that is not suspended");
+
+    // A resume from software
+    write(Pp | Ped | Susp, 1'b0);
+    check_ctrl(1'b1, 1'b0, "SUSPEND");
+    expect_value(On, 0, "SUSPEND before the port is suspended");
+    write(Pp | Ped, 1'b0);
+    write(Pp | Ped | Fpr, 1'b0);
+    check_ctrl(1'b1, 1'b0, "a write of 0 to SUSPEND, and of FPR too early");
+    report(Suspended, 1'b0);
+    expect_value(On | Susp, 0, "suspended");
+    write(Pp | Ped, 1'b0);
+    check_ctrl(1'b1, 1'b0, "a write of 0 to SUSPEND");
+    write(Pp | Ped | Susp | Fpr, 1'b0);
+    check_ctrl(1'b1, 1'b1, "FPR");
+    expect_value(On | Susp | Fpr, 0, "FPR is no port change");
+    // Its end, before the port has seen the beginning
+    write(Pp | Ped | Susp, 1'b0);
+    check_ctrl(1'b1, 1'b1, "the end of FPR too early");
+    expect_value(On | Susp | Fpr, 0, "FPR stays");
+    report(Resuming, 1'b0);
+    check_ctrl(1'b0, 1'b0, "the end of FPR");
+    expect_value(On | Susp | Fpr, 0, "until the port has ended it");
+    write(Pp | Ped | Susp | Fpr, 1'b0);
+    check_ctrl(1'b0, 1'b0, "FPR at its end");
+    write(Pp | Ped | Susp, 1'b0);
+    check_ctrl(1'b0, 1'b0, "SUSPEND at its end");
+    report(High, 1'b0);
+    expect_value(On, 0, "the resume has ended");
+
+    // A resume from the device
+    write(Pp | Ped | Susp, 1'b0);
+    report(Suspended, 1'b0);
+    report(Woken, 1'b0);
+    check_ctrl(1'b1, 1'b1, "wake");
+    expect_value(On | Susp | Fpr, 1, "a wake is a port change");
+    report(Resuming, 1'b0);
+    expect_value(On | Susp | Fpr, 0, "one port change");
+    write(Pp | Ped | Susp | Fpr, 1'b0);
+    check_ctrl(1'b1, 1'b1, "a write of 1 to FPR");
+    write(Pp | Ped, 1'b0);
+    @(negedge clk);
+    check_ctrl(1'b0, 1'b0, "the end of a wake");
+    report(High, 1'b0);
+    expect_value(On, 0, "the wake has ended");
+
+    // A wake in the cycle of a write of 0 to FPR is not lost, nor one after software's resume a
+    // second change.
+    write(Pp | Ped | Susp, 1'b0);
+    report(Suspended, 1'b0);
+    we    = 1'b1;
+    wdata = Pp | Ped | Susp;
+    report(Woken, 1'b0);
+    we = 1'b0;
+    check_ctrl(1'b1, 1'b1, "a wake in the cycle of a write");
+    expect_value(On | Susp | Fpr, 1, "its port change");
+    report(Resuming, 1'b0);
+    write(Pp | Ped, 1'b0);
+    @(negedge clk);
+    report(High, 1'b0);
+    write(Pp | Ped | Susp, 1'b0);
+    report(Suspended, 1'b0);
+    write(Pp | Ped | Susp | Fpr, 1'b0);
+    report(Woken, 1'b0);
+    expect_value(On | Susp | Fpr, 0, "a wake after software's resume");
+    report(Resuming, 1'b0);
+
+    // A reset, a disabled port and the end of the power end all of it.
+    write(Pp | Ped | Pr, 1'b1);
+    check_ctrl(1'b0, 1'b0, "a reset");
+    expect_value(Pp | Ccs | Pr | PsHigh, 0, "a reset when suspended");
+    report(Busy, 1'b0);
+    write(Pp | Ped, 1'b0);
+    report(High, 1'b0);
+    write(Pp | Ped | Susp, 1'b0);
+    report(Suspended, 1'b0);
+    write(Pp | Ped | Susp | Fpr, 1'b0);
+    report(Full, 1'b0);
+    check_ctrl(1'b0, 1'b0, "disabled");
+    expect_value(Pp | Ccs | LsJ, 0, "disabled when suspended");
+    write(Pp | Ped | Susp, 1'b0);
+    @(negedge clk);
+    check_ctrl(1'b0, 1'b0, "SUSPEND of a disabled port");
+    report(High, 1'b0);
+
+    // The wake enables
+    write(Pp | Ped | 32'h10_0000, 1'b0);
+    expect_value(On | 32'h10_0000, 0, "WKCNNT_E");
+    write(Pp | Ped | 32'h20_0000, 1'b0);
+    expect_value(On | 32'h20_0000, 0, "WKDSCNNT_E");
+    write(Pp | Ped | 32'h40_0000, 1'b0);
+    expect_value(On | 32'h40_0000, 0, "WKOC_E");
+    write(Ped, 1'b0);
+    write(Pp | Ped, 1'b0);
+    expect_value(On | Csc, 1, "the wake enables after the power was off");
+    write(Pp | Ped | Csc, 1'b0);
+  endtask
 
   initial begin
     changes_seen = 0;
@@ -169,7 +291,8 @@ module usb_ehci_portsc_tb;
 
     // Every bit that software can't set, and those that do nothing yet
     write(32'hffff_feff, 1'b0);
-    expect_value(Pp, 0, "power");
+    expect_value(Pp | 32'h70_0000, 0, "power, and the wake enables");
+    write(Pp, 1'b0);
 
     // Connect, and the change bit
     report(Full, 1'b1);
@@ -257,6 +380,14 @@ module usb_ehci_portsc_tb;
     expect_value(Pp | Ccs | Csc | Ped | Occ | PsHigh, 1, "power again, with a device");
     write(Occ | Ped, 1'b0);
     expect_value('0, 0, "power off");
+
+    // Suspend, which starts and ends with the port enabled
+    write(Pp | Ped, 1'b0);
+    expect_value(On | Csc, 1, "power for the suspend");
+    write(Pp | Ped | Csc, 1'b0);
+    test_suspend();
+    write(Occ | Ped, 1'b0);
+    expect_value('0, 0, "power off again");
 
     // HCRESET
     write(Pp | Pr, 1'b1);

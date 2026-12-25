@@ -70,7 +70,9 @@ Each root-hub port is controlled through its `PORTSC` register.
   During the reset, a high-speed device signals its speed with a chirp and the controller answers with its own chirp sequence.
   After the reset, `PORTSC.PED` is 1 and, with `RootPortTt`, `PORTSC.PSPD` gives the device's speed.
   With `Companion`, `PORTSC.PED` is 1 only if the device is high speed; otherwise the port is disabled, and software hands it to the companion by setting `PORTSC.PO`.
-- **Suspend and resume:** `PORTSC.SUSPEND` suspends the port; `PORTSC.FPR` drives resume, and a device's remote wake sets it and `USBSTS.PCD`.
+- **Suspend and resume:** `PORTSC.SUSPEND` suspends the port, and reads 1 when it is suspended.
+  `PORTSC.FPR` drives resume, for 20 ms or more until software clears it, and a device's remote wake sets it and `USBSTS.PCD`.
+  Both bits read 0 when the resume has ended.
 - **Overcurrent:** the `usb_overcurrent` input sets `PORTSC.OCA` and `PORTSC.OCC`, and turns the port's power off.
 - **Test modes:** `PORTSC.PTC` selects the USB 2.0 test modes for electrical compliance testing.
 

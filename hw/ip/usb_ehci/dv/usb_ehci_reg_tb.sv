@@ -371,7 +371,7 @@ module usb_ehci_reg_tb;
       USB_EHCI_INTR_TEST_OFFSET,
       USB_EHCI_ALERT_TEST_OFFSET: return '0;
       USB_EHCI_USBCMD_OFFSET:     return data & ~32'h43;
-      USB_EHCI_PORTSC_0_OFFSET:   return data & ~32'h100;
+      USB_EHCI_PORTSC_0_OFFSET:   return data & ~32'h70_0100;
       USB_EHCI_PHY_CTRL_OFFSET:   return data & ~32'h1;
       default:                    return data;
     endcase

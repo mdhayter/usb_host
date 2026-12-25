@@ -118,15 +118,24 @@ module usb_ehci_xact_tb;
 
   logic       connected, conn_change, enable_change, reset_busy;
   logic [1:0] line_status;
+  logic port_active, port_suspended, port_wake, port_resuming, unused_port;
+  assign unused_port = ^{port_active, port_suspended, port_wake, port_resuming};
   usb_ehci_port_ctrl u_port (
     .clk_i            (clk),
     .rst_ni           (rst_n),
     .power_i          (1'b1),
     .reset_i          (port_reset),
+    .suspend_i        (1'b0),
+    .resume_i         (1'b0),
+    .idle_i           (!link_busy),
     .disable_i        (disable_port),
     .babble_i         (eof2 && rsp.rx_active),
     .connected_o      (connected),
     .conn_change_o    (conn_change),
+    .active_o         (port_active),
+    .suspended_o      (port_suspended),
+    .wake_o           (port_wake),
+    .resuming_o       (port_resuming),
     .enable_change_o  (enable_change),
     .enabled_o        (enabled),
     .reset_busy_o     (reset_busy),
@@ -141,6 +150,7 @@ module usb_ehci_xact_tb;
     .host_disconnect_i(rsp.host_disconnect)
   );
 
+  logic link_busy;
   usb_ehci_link u_link (
     .clk_i      (clk),
     .rst_ni     (rst_n),
@@ -150,6 +160,7 @@ module usb_ehci_xact_tb;
     .src_ack_o  (src_ack),
     .src_done_o (src_done),
     .src_abort_o(src_abort),
+    .busy_o     (link_busy),
     .low_on_full_i(low_on_full),
     .rx_active_o(rx_active),
     .rx_valid_o (rx_valid),

@@ -224,6 +224,27 @@ module usb_ehci_utmi_device_tb;
     host_send(PidData0, 2);
     check(broken_rules == 2, "the wrong speed is reported");
 
+    // Suspended with the full-speed pull-up, and a K that ends with the high-speed terminations
+    req.xcvr_select = XcvrFull;
+    repeat (181_000) @(negedge clk);
+    check(u_device.suspended && rsp.line_state == LineStateJ, "suspended after 3 ms");
+    u_device.wake = 1'b1;
+    repeat (2) @(negedge clk);
+    check(rsp.line_state == LineStateK, "the device's resume");
+    u_device.wake = 1'b0;
+    req.op_mode  = OpModeRaw;
+    req.tx_data  = 8'h00;
+    req.tx_valid = 1'b1;
+    repeat (1000) @(negedge clk);
+    check(rsp.line_state == LineStateK && !high_speed, "the host's resume");
+    req.tx_valid    = 1'b0;
+    req.op_mode     = OpModeNormal;
+    req.xcvr_select = XcvrHigh;
+    req.term_select = 1'b0;
+    repeat (5) @(negedge clk);
+    check(high_speed && !u_device.suspended && u_device.resumes == 1, "high speed again");
+    check(broken_rules == 2, "nothing wrong with it");
+
     if (errors == 0) $display("PASS usb_ehci_utmi_device_tb");
     else $display("FAIL usb_ehci_utmi_device_tb: %0d errors", errors);
     $finish;

@@ -311,7 +311,7 @@ module usb_ehci_cdc_tb;
         // Many changes: the last one must arrive.
         repeat ($urandom_range(12, 1)) begin
           @(negedge clk);
-          port_ctrl = 2'($urandom);
+          port_ctrl = $bits(port_ctrl_t)'($urandom);
         end
         port_disable = i[0];
         @(negedge clk);

@@ -9,8 +9,13 @@
 // Overcurrent turns the port's power off, as EHCI section 4.2.5 allows, and it stays off until
 // software writes PP again. While the power is off every bit but OCA and OCC reads 0.
 //
-// Still to come, and 0 until then: SUSPEND and FPR, the test modes (PTC), and the wake enables. PO
-// is 0 without a companion.
+// SUSPEND and FPR read as the port reports them, as it can take some time until it is suspended, or
+// a resume has ended. Until then software can't begin the next one.
+//
+// The wake enables are only stored. They choose the events that a system in a low-power state is
+// woken for (EHCI table 4-4), and in the running state each of them is a port change anyway.
+//
+// Still to come, and 0 until then: the test modes (PTC). PO is 0 without a companion.
 
 module usb_ehci_portsc
   import usb_ehci_pkg::*;
@@ -40,6 +45,11 @@ module usb_ehci_portsc
   logic csc_q, csc_d;
   logic pedc_q, pedc_d;
   logic occ_q, occ_d;
+  logic suspend_q, suspend_d;
+  logic resume_q, resume_d;
+  logic resume_end_q, resume_end_d;  // software has ended the resume
+  logic [2:0] wake_en_q, wake_en_d;  // WKOC_E, WKDSCNNT_E, WKCNNT_E: written again with PP
+  logic fpr, wake;
   logic connected, connected_q;
   logic overcurrent_q;
 
@@ -48,6 +58,40 @@ module usb_ehci_portsc
   assign we = reg2hw_i.pp.qe;
 
   assign connected = power_q && port_state_i.connected;
+
+  assign fpr  = resume_q || port_state_i.resuming;
+  assign wake = port_state_i.wake && !resume_q;
+
+  always_comb begin
+    suspend_d    = suspend_q;
+    resume_d     = resume_q;
+    resume_end_d = resume_end_q;
+    wake_en_d    = wake_en_q;
+    if (we) begin
+      wake_en_d = {reg2hw_i.wkoc_e.q, reg2hw_i.wkdscnnt_e.q, reg2hw_i.wkcnnt_e.q};
+      if (!port_state_i.suspended) begin
+        suspend_d = suspend_q || reg2hw_i.suspend.q;
+      end else if (!fpr) begin
+        resume_d = reg2hw_i.fpr.q;
+      end else if (resume_q && !reg2hw_i.fpr.q) begin
+        resume_end_d = 1'b1;
+      end
+    end
+    if (wake) begin
+      resume_d = 1'b1;
+    end
+    // The port must have seen the resume before its end.
+    if (resume_end_q && port_state_i.resuming) begin
+      suspend_d    = 1'b0;
+      resume_d     = 1'b0;
+      resume_end_d = 1'b0;
+    end
+    if (!port_state_i.enabled || reset_d || !power_d) begin
+      suspend_d    = 1'b0;
+      resume_d     = 1'b0;
+      resume_end_d = 1'b0;
+    end
+  end
 
   always_comb begin
     power_d = power_q;
@@ -90,10 +134,14 @@ module usb_ehci_portsc
     end
   end
 
-  assign port_change_o     = (csc_d && !csc_q) || (pedc_d && !pedc_q) || (occ_d && !occ_q);
-  assign port_ctrl_o.power = power_q;
-  assign port_ctrl_o.reset = reset_q;
-  assign port_disable_o    = we && !reg2hw_i.ped.q;
+  assign port_change_o = (csc_d && !csc_q) || (pedc_d && !pedc_q) || (occ_d && !occ_q) ||
+                         (wake && resume_d);
+
+  assign port_ctrl_o = '{power:   power_q,
+                         reset:   reset_q,
+                         suspend: suspend_q,
+                         resume:  resume_q};
+  assign port_disable_o = we && !reg2hw_i.ped.q;
 
   always_comb begin
     hw2reg_o       = '0;
@@ -101,14 +149,19 @@ module usb_ehci_portsc
     hw2reg_o.occ.d = occ_q;
     hw2reg_o.pp.d  = power_q;
     if (power_q) begin
-      hw2reg_o.ccs.d = port_state_i.connected;
-      hw2reg_o.csc.d = csc_q;
-      hw2reg_o.pedc.d = pedc_q;
+      hw2reg_o.ccs.d        = port_state_i.connected;
+      hw2reg_o.csc.d        = csc_q;
+      hw2reg_o.pedc.d       = pedc_q;
       // The port may not have seen the reset yet.
-      hw2reg_o.ped.d  = port_state_i.enabled && !reset_q;
-      hw2reg_o.pr.d   = reset_q || port_state_i.reset_busy;
-      hw2reg_o.ls.d   = port_state_i.line_status;
-      hw2reg_o.pspd.d = RootPortTt ? port_state_i.speed : SpeedFull;
+      hw2reg_o.ped.d        = port_state_i.enabled && !reset_q;
+      hw2reg_o.suspend.d    = port_state_i.suspended && !reset_q;
+      hw2reg_o.fpr.d        = fpr && !reset_q;
+      hw2reg_o.wkoc_e.d     = wake_en_q[2];
+      hw2reg_o.wkdscnnt_e.d = wake_en_q[1];
+      hw2reg_o.wkcnnt_e.d   = wake_en_q[0];
+      hw2reg_o.pr.d         = reset_q || port_state_i.reset_busy;
+      hw2reg_o.ls.d         = port_state_i.line_status;
+      hw2reg_o.pspd.d       = RootPortTt ? port_state_i.speed : SpeedFull;
     end
   end
 
@@ -121,6 +174,10 @@ module usb_ehci_portsc
       occ_q         <= 1'b0;
       connected_q   <= 1'b0;
       overcurrent_q <= 1'b0;
+      suspend_q     <= 1'b0;
+      resume_q      <= 1'b0;
+      resume_end_q  <= 1'b0;
+      wake_en_q     <= '0;
     end else begin
       power_q       <= power_d;
       reset_q       <= reset_d;
@@ -129,6 +186,10 @@ module usb_ehci_portsc
       occ_q         <= occ_d;
       connected_q   <= connected;
       overcurrent_q <= overcurrent_i;
+      suspend_q     <= suspend_d;
+      resume_q      <= resume_d;
+      resume_end_q  <= resume_end_d;
+      wake_en_q     <= wake_en_d;
     end
   end
 

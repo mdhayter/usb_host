@@ -4,8 +4,9 @@
 //
 // Test of usb_ehci_port_ctrl (run.sh), with the link, the frame timer and the UTMI+ device model.
 // Devices of each speed are attached, reset, disabled and unplugged at different moments, also with
-// bounce, noise and without RootPortTt. The test checks the port's status, the times of USB 2.0 for
-// the chirps and the end of a reset, and that SOFs reach an enabled device.
+// bounce, noise and without RootPortTt, and are suspended and resumed from both sides. The test
+// checks the port's status, the times of USB 2.0 for the chirps and the end of a reset or resume,
+// and that SOFs reach an enabled device.
 // Prints PASS or FAIL.
 
 module usb_ehci_port_ctrl_tb;
@@ -18,6 +19,10 @@ module usb_ehci_port_ctrl_tb;
   logic        power = 1'b0;
   logic        port_reset = 1'b0;
   logic        disable_port = 1'b0;
+  logic        suspend = 1'b0;
+  logic        resume = 1'b0;
+  logic        idle = 1'b1;
+  logic        dev_wake = 1'b0;
   logic        babble = 1'b0;
   logic        attach = 1'b0;
   usb_speed_e  speed = SpeedFull;
@@ -31,6 +36,9 @@ module usb_ehci_port_ctrl_tb;
   end
 
   // Port 0 has the translator, port 1 does not. They have a device model each.
+  logic       [1:0]      active, suspended, wake, resuming, link_busy, dev_suspended;
+  int unsigned           resumes [2];
+  int unsigned           resume_cycles [2];
   logic       [1:0]      connected, conn_change, enabled, enable_change, reset_busy;
   usb_speed_e [1:0]      port_speed;
   logic       [1:0][1:0] line_status;
@@ -54,9 +62,10 @@ module usb_ehci_port_ctrl_tb;
   logic       [1:0]      dev_chirp;
   logic       [1:0]      unused_bits;
 
-  // Wrong samples of the line state, as from the USB3300, and a line that stays K
+  // Wrong samples of the line state, as from the USB3300, and a line that stays K or SE0
   logic       noise = 1'b0;
   logic       stuck_k = 1'b0;
+  logic       stuck_se0 = 1'b0;
   logic [1:0] flip;
   always @(posedge clk) begin
     flip <= (noise && $urandom_range(700) == 0) ? 2'($urandom_range(3, 1)) : 2'b00;
@@ -70,11 +79,18 @@ module usb_ehci_port_ctrl_tb;
       .rst_ni           (rst_n),
       .power_i          (power),
       .reset_i          (port_reset),
+      .suspend_i        (suspend),
+      .resume_i         (resume),
+      .idle_i           (idle && !sof_valid[p] && !link_busy[p]),
       .disable_i        (disable_port),
       .babble_i         (babble),
       .connected_o      (connected[p]),
       .conn_change_o    (conn_change[p]),
       .enabled_o        (enabled[p]),
+      .active_o         (active[p]),
+      .suspended_o      (suspended[p]),
+      .wake_o           (wake[p]),
+      .resuming_o       (resuming[p]),
       .enable_change_o  (enable_change[p]),
       .reset_busy_o     (reset_busy[p]),
       .speed_o          (port_speed[p]),
@@ -100,7 +116,7 @@ module usb_ehci_port_ctrl_tb;
       .frindex_i     ('0),
       .frindex_o     (frindex),
       .uframe_start_o(uframe_start),
-      .sof_en_i      (enabled[p]),
+      .sof_en_i      (active[p]),
       .speed_i       (port_speed[p]),
       .time_left_o   (time_left),
       .eof2_o        (eof2),
@@ -124,6 +140,7 @@ module usb_ehci_port_ctrl_tb;
       .src_ack_o  (src_ack[p]),
       .src_done_o (src_done[p]),
       .src_abort_o(src_abort[p]),
+      .busy_o     (link_busy[p]),
       .low_on_full_i(1'b0),
       .rx_active_o(rx_active),
       .rx_valid_o (rx_valid),
@@ -159,7 +176,13 @@ module usb_ehci_port_ctrl_tb;
       .keep_alives_o(keep_alives[p]),
       .errors_o     (broken_rules[p])
     );
-    initial u_device.dev_data[0] = '0;  // the device sends nothing
+    initial begin
+      u_device.dev_data[0] = '0;  // the device sends nothing
+      forever @(negedge clk) u_device.wake = dev_wake;
+    end
+    assign dev_suspended[p] = u_device.suspended;
+    assign resumes[p]       = u_device.resumes;
+    assign resume_cycles[p] = u_device.resume_cycles;
     assign kj_pairs[p]  = u_device.kj_pairs;
     assign kj_min[p]    = u_device.kj_min;
     assign kj_max[p]    = u_device.kj_max;
@@ -170,7 +193,8 @@ module usb_ehci_port_ctrl_tb;
     always_comb begin
       rsp[p]                 = phy_rsp[p];
       rsp[p].tx_lost         = tx_lost[p];
-      rsp[p].line_state      = stuck_k ? LineStateK : phy_rsp[p].line_state ^ flip;
+      rsp[p].line_state      = stuck_se0 ? LineStateSe0 :
+                               stuck_k   ? LineStateK : phy_rsp[p].line_state ^ flip;
       rsp[p].host_disconnect = phy_rsp[p].host_disconnect ^ flip[0];
     end
     assign unused_bits[p] = ^{halted, uframe_start, frindex, time_left, eof2, missed, src_ack[p][2],
@@ -311,6 +335,171 @@ module usb_ehci_port_ctrl_tb;
     end
   endtask
 
+  // Port 1 has a suspended device only at high speed.
+  logic unused_suspended;
+  assign unused_suspended = dev_suspended[1];
+
+  // The status of both ports: a port that is not enabled does nothing.
+  task automatic check_suspend(logic susp, logic wk, logic res, string what);
+    logic [1:0] en;
+    en = {speed == SpeedHigh, 1'b1};
+    check(enabled == en && connected == '1 && suspended == (susp ? en : '0) &&
+          active == (susp ? '0 : en) && wake == (wk ? en : '0) && resuming == (res ? en : '0),
+          $sformatf("%s: suspended %b, wake %b, resuming %b, enabled %b", what, suspended, wake,
+                    resuming, enabled));
+    check(port_speed[0] == speed && line_status[0] == 2'b00, $sformatf("%s: speed", what));
+  endtask
+
+  // A suspend, not before the end of what is under way
+  task automatic suspend_port();
+    int unsigned waited;
+    idle    = 1'b0;
+    suspend = 1'b1;
+    wait_us(1200);
+    check_suspend(1'b0, 1'b0, 1'b0, "a transaction is under way");
+    // In a SOF, for which the port waits too
+    waited = 0;
+    while (!sof_valid[0] && waited < 100_000) begin
+      waited++;
+      @(negedge clk);
+    end
+    idle   = 1'b1;
+    waited = 0;
+    while (!suspended[0] && waited < 1000) begin
+      waited++;
+      @(negedge clk);
+    end
+    check(waited > 3 && waited < 1000, "suspended after the SOF");
+    check_suspend(1'b1, 1'b0, 1'b0, "suspended");
+    wait_us(5000);
+    check_suspend(1'b1, 1'b0, 1'b0, "suspended for 5 ms");
+    check(dev_suspended[0], "the device is suspended");
+  endtask
+
+  // Ends a resume, after which the device has to be at its speed and get SOFs again
+  task automatic end_resume(int unsigned before_resumes, int unsigned min_us, string what);
+    int unsigned waited;
+    resume  = 1'b0;
+    suspend = 1'b0;
+    waited  = 0;
+    @(negedge clk);
+    while (suspended != '0 && waited < 600 * CyclesPerUs) begin
+      check(resuming == suspended, "a resume until its end");
+      waited++;
+      @(negedge clk);
+    end
+    check(waited < 10 * CyclesPerUs, $sformatf("%s: %0d cycles to its end", what, waited));
+    check_suspend(1'b0, 1'b0, 1'b0, $sformatf("%s: ended", what));
+    check(resumes[0] == before_resumes + 1 && !dev_suspended[0] &&
+          resume_cycles[0] >= min_us * CyclesPerUs, $sformatf("%s: the device sees it", what));
+    check(high_speed[0] == (speed == SpeedHigh), $sformatf("%s: the device's speed", what));
+    check_traffic(what);
+    check_ports(1'b1, 1'b1, speed, what);
+  endtask
+
+  task automatic test_suspend();
+    int unsigned count, changes_before, waited;
+    noise          = 1'b0;
+    changes_before = changes[0];
+    // From software
+    count = resumes[0];
+    suspend_port();
+    resume = 1'b1;
+    wait_us(2);
+    check_suspend(1'b1, 1'b0, 1'b1, "resume");
+    wait_us(3000);
+    check_suspend(1'b1, 1'b0, 1'b1, "resume for 3 ms");
+    end_resume(count, 3000, "a resume");
+
+    // From the device. The port has to answer within 100 us, and holds the K when the device ends
+    // its own. A K that is too short is noise.
+    count = resumes[0];
+    suspend_port();
+    dev_wake = 1'b1;
+    repeat (100) @(negedge clk);
+    dev_wake = 1'b0;
+    wait_us(100);
+    // SE0 before it doesn't count for it.
+    stuck_se0 = 1'b1;
+    repeat (97) @(negedge clk);
+    dev_wake = 1'b1;
+    repeat (3) @(negedge clk);
+    stuck_se0 = 1'b0;
+    repeat (80) @(negedge clk);
+    dev_wake = 1'b0;
+    wait_us(5000);
+    check_suspend(1'b1, 1'b0, 1'b0, "a short K");
+    dev_wake = 1'b1;
+    waited   = 0;
+    while (!req[0].tx_valid && waited < 100 * CyclesPerUs) begin
+      waited++;
+      @(negedge clk);
+    end
+    check(waited > 100 && waited < 100 * CyclesPerUs, "K within 100 us");
+    wait_us(1000);
+    dev_wake = 1'b0;
+    wait_us(50);
+    check_suspend(1'b1, 1'b1, 1'b0, "the device's resume");
+    resume = 1'b1;
+    repeat (2) @(negedge clk);
+    check_suspend(1'b1, 1'b0, 1'b1, "software knows of it");
+    wait_us(1000);
+    end_resume(count, 2000, "a remote wake");
+    check(changes[0] == changes_before, "no connect change with a suspend");
+
+    // Other ends of a suspend: disabled, a reset, the end of the power (see below) and unplugged
+    suspend_port();
+    suspend      = 1'b0;
+    disable_port = 1'b1;
+    @(negedge clk);
+    disable_port = 1'b0;
+    @(negedge clk);
+    check(suspended == '0, "disabled when suspended");
+    check_ports(1'b1, 1'b0, speed == SpeedLow ? SpeedLow : SpeedFull, "disabled when suspended");
+    reset_port(5000);
+    wait_us(2);
+    suspend_port();
+    suspend = 1'b0;
+    reset_port(5000);
+    wait_us(2);
+    check(suspended == '0, "a reset ends the suspend");
+    check_ports(1'b1, 1'b1, speed, "a reset when suspended");
+    check_traffic("a reset when suspended");
+    suspend_port();
+    attach = 1'b0;
+    wait_us(4);
+    suspend = 1'b0;
+    check(suspended == '0, "unplugged when suspended");
+    check_ports(1'b0, 1'b0, SpeedFull, "unplugged when suspended");
+
+    // It goes in the first milliseconds, when the line of a high-speed device is SE0 anyway, and in
+    // a resume, at whose end nothing is there.
+    plug(speed);
+    reset_port(5000);
+    wait_us(1000);
+    suspend = 1'b1;
+    wait_us(1000);
+    attach = 1'b0;
+    wait_us(5000);
+    suspend = 1'b0;
+    check_ports(1'b0, 1'b0, SpeedFull, "unplugged at once");
+    plug(speed);
+    reset_port(5000);
+    suspend_port();
+    resume = 1'b1;
+    wait_us(100);
+    attach = 1'b0;
+    wait_us(100);
+    resume  = 1'b0;
+    suspend = 1'b0;
+    repeat (1000 * CyclesPerUs) begin
+      @(negedge clk);
+      check(speed == SpeedHigh || !active[0], "no traffic without a pull-up");
+    end
+    check(suspended == '0, "unplugged in a resume");
+    check_ports(1'b0, 1'b0, SpeedFull, "unplugged in a resume");
+  endtask
+
   initial begin
     usb_speed_e  speeds [3];
     int unsigned changes_before;
@@ -385,6 +574,11 @@ module usb_ehci_port_ctrl_tb;
         check_ports(1'b1, 1'b1, speed, "noise is no disconnect");
       end
       unplug();
+
+      plug(speeds[s]);
+      reset_port(5000);
+      wait_us(2);
+      test_suspend();
 
       // Unplugged on a disabled port, and during a reset
       plug(speeds[s]);

@@ -43,6 +43,8 @@ module usb_ehci_link_tb;
     forever #5 clk = !clk;
   end
 
+  logic link_busy, unused_busy;
+  assign unused_busy = link_busy;
   usb_ehci_link dut (
     .clk_i      (clk),
     .rst_ni     (rst_n),
@@ -52,6 +54,7 @@ module usb_ehci_link_tb;
     .src_ack_o  (src_ack),
     .src_done_o (src_done),
     .src_abort_o(src_abort),
+    .busy_o     (link_busy),
     .low_on_full_i(low_on_full),
     .rx_active_o(rx_active),
     .rx_valid_o (rx_valid),
