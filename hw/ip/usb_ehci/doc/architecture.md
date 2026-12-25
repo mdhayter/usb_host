@@ -4,7 +4,7 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is not complete: `rtl/` runs control and bulk transfers of high-speed devices on one port, and the periodic schedule, split transactions, the root-port transaction translator, suspend and the companion are still to come.
+The block is not complete: `rtl/` runs control and bulk transfers on one port, of high-speed devices and through high-speed hubs of the others, and the periodic schedule, the root-port transaction translator, suspend and the companion are still to come.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -281,6 +281,10 @@ A system whose memory is slow to answer the descriptor reads sets it higher; it 
 - **NAKs (section 4.9):** each NAK counts down `NakCnt`, and at 0 the queue head is passed over until the counters are loaded from `RL` again, in the first full pass after a microframe or a sleep.
   They also start from `RL` again whenever the transfer goes on, which EHCI recommends only for a NYET.
 - **PING (section 4.11):** after a NAK, a NYET or an error for an OUT, the engine asks with a PING, for which it fetches no payload, before it sends the next one.
+- **Split transactions (section 4.12.1):** a full- or low-speed queue head is behind a hub, and has a start-split and then complete-splits until the hub's translator has the result, each as a transaction of its own.
+  `usb_ehci_qtd` keeps the state between them in the overlay.
+  A complete-split that fails is sent again at once, because the translator may drop the result when it gets another start-split.
+  Without a limit on errors (`CERR` = 0) the other queue heads go before that, so that a device that is gone can't hold up the list.
 - **Payload moves beside the transactions.**
   An IN's packet goes to memory while the engine writes back the overlay and runs the next transaction, and while an OUT's packet is on the wire the engine fetches the next one of its qTD.
   - A qTD is written back as complete, or halted, only after all its data is in memory, and a doorbell is answered only then too.

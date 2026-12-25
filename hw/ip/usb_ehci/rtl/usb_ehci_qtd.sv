@@ -3,12 +3,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // What the result of a transaction changes in the overlay of a queue head (EHCI 1.0 sections 4.9,
-// 4.10.3, 4.10.4, 4.11 and 4.15.1), and which interrupts it causes. Combinational.
+// 4.10.3, 4.10.4, 4.11, 4.12.1 and 4.15.1), and which interrupts it causes. Combinational.
+//
+// A transfer through a hub's translator goes on only with the answer to a complete-split. Until
+// then only the state changes that says which of the two splits is next.
 
 module usb_ehci_qtd
   import usb_ehci_pkg::*;
 (
   input  qtd_token_t  token_i,
+  input  logic        split_i,       // through a hub's translator
   input  logic [11:0] offset_i,      // in the page that c_page points to
   input  logic [10:0] max_packet_i,
   input  logic [3:0]  nak_reload_i,  // RL, 0 for no limit
@@ -21,20 +25,26 @@ module usb_ehci_qtd
   output logic [11:0] offset_o,
   output logic [3:0]  nak_cnt_o,
   output logic        moved_o,       // the transfer has gone on, if only by an empty packet
+  output logic        again_o,       // send the same complete-split again at once
   output logic        retired_o,     // the qTD is complete, or the queue halted
   output logic        usbint_o,      // for USBSTS
   output logic        usberrint_o
 );
 
   logic        is_in, clean;
+  logic        start, complete;  // the kind of split, if any
   logic        repeated, nak, stall, babble, error;
+  logic        accepted, waiting;  // by the translator, and it has no result yet
   logic [10:0] moved_len;
   logic [12:0] offset_sum;
+
+  assign start    = split_i && !token_i.split;
+  assign complete = split_i && token_i.split;
 
   assign is_in  = (token_i.pid == QtdPidIn);
   assign len_o  = (token_i.total < 15'(max_packet_i)) ? token_i.total[10:0] : max_packet_i;
   assign clean  = (rsp_i.flags == '0);
-  assign ping_o = (token_i.pid == QtdPidOut) && token_i.ping;
+  assign ping_o = (token_i.pid == QtdPidOut) && token_i.ping && !split_i;
 
   // Exactly one of these is what happened.
   always_comb begin
@@ -44,10 +54,18 @@ module usb_ehci_qtd
     stall    = 1'b0;
     babble   = 1'b0;
     error    = 1'b0;
+    accepted = 1'b0;
+    waiting  = 1'b0;
     if (is_in && rsp_i.flags.overflow) begin
       babble = 1'b1;
     end else if (!clean) begin
       error = 1'b1;
+    end else if (start) begin
+      unique case (rsp_i.pid)
+        PidAck:  accepted = 1'b1;
+        PidNak:  nak = 1'b1;
+        default: error = 1'b1;
+      endcase
     end else begin
       unique case (rsp_i.pid)
         PidAck: begin
@@ -55,8 +73,9 @@ module usb_ehci_qtd
           error   = is_in;
         end
         PidNyet: begin
-          moved_o = (token_i.pid == QtdPidOut) && !ping_o;
-          error   = !moved_o;
+          waiting = complete;
+          moved_o = (token_i.pid == QtdPidOut) && !ping_o && !complete;
+          error   = !moved_o && !waiting;
         end
         PidNak: begin
           nak   = (token_i.pid != QtdPidSetup);
@@ -79,6 +98,7 @@ module usb_ehci_qtd
     end
   end
 
+  logic retry;  // the same complete-split again
   logic unused_repeated;
   assign unused_repeated = repeated;  // it changes nothing
 
@@ -95,10 +115,11 @@ module usb_ehci_qtd
       token_o.c_page = token_i.c_page + 3'(offset_sum[12]);
       offset_o       = offset_sum[11:0];
       retired_o      = (token_o.total == '0) || (is_in && moved_len < max_packet_i);
-      // Errors count only when they come one after another.
-      if (token_i.cerr != '0) begin
-        token_o.cerr = 2'd3;
-      end
+    end
+    // Errors count only when they come one after another, and those of a SETUP through both splits.
+    if (token_i.cerr != '0 &&
+        (moved_o || ((accepted || waiting) && token_i.pid != QtdPidSetup))) begin
+      token_o.cerr = 2'd3;
     end
     if (error) begin
       token_o.xact_err = 1'b1;
@@ -116,8 +137,17 @@ module usb_ehci_qtd
     end
     token_o.active = token_i.active && !retired_o;
 
+    // After an error the translator still has the result, and only this queue head may ask for it
+    // before it does something else. A NAK is an answer, also where it is wrong.
+    // Without a limit on errors the others in the asynchronous list must have their turn.
+    retry   = complete && error && !(clean && rsp_i.pid == PidNak) && !token_o.halted;
+    again_o = retry && token_i.cerr != '0;
+    if (split_i) begin
+      token_o.split = accepted || waiting || retry;
+    end
+
     // After an OUT that the device didn't take, or won't take another after, ask first.
-    if (token_i.pid == QtdPidOut && !stall) begin
+    if (token_i.pid == QtdPidOut && !stall && !split_i) begin
       token_o.ping = !(clean && rsp_i.pid == PidAck);
     end
   end
@@ -128,7 +158,7 @@ module usb_ehci_qtd
     if (nak_reload_i != '0) begin
       if (moved_o) begin
         nak_cnt_o = nak_reload_i;
-      end else if (nak) begin
+      end else if ((nak && !complete) || waiting) begin
         nak_cnt_o = nak_cnt_i - 4'd1;
       end
     end

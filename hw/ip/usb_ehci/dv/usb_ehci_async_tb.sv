@@ -220,7 +220,8 @@ module usb_ehci_async_tb;
   localparam logic [31:0] Decoy = Base + 32'h1f00;
 
   int unsigned num_qhs;
-  logic        high [MaxQhs];
+  logic        high [MaxQhs];             // or else through a hub, with split transactions
+  logic        served [MaxQhs];           // its speed is one that there is
   logic        linked [MaxQhs];
   int unsigned bytes [MaxQhs * MaxQtds];  // of each qTD's data
 
@@ -278,22 +279,24 @@ module usb_ehci_async_tb;
       a          = qh_addr(q);
       count      = $urandom_range(MaxQtds - 1);
       dtc        = 1'($urandom);
-      high[q]    = ($urandom_range(7) != 0);
+      high[q]    = ($urandom_range(2) != 0);
+      served[q]  = ($urandom_range(15) != 0);
       pid        = qtd_pid_e'($urandom_range(2));
       max_packet = $urandom_range(3) == 0 ? $urandom_range(1024, 8) : 512;
       if ($urandom_range(15) == 0) max_packet = 2047;  // of which 1024 count
       ep         = '0;
       ep[6:0]    = 7'(q + 1);
       ep[11:8]   = 4'(q + 3);
-      ep[13:12]  = high[q] ? SpeedHigh : 2'($urandom_range(1));
+      ep[13:12]  = !served[q] ? 2'd3 : high[q] ? SpeedHigh : 2'($urandom_range(1));
       ep[14]     = dtc;
       ep[15]     = (q == 0);
       ep[26:16]  = 11'(max_packet);
+      ep[27]     = 1'($urandom);           // C
       ep[31:28]  = 4'($urandom_range(3));  // RL
       linked[q]  = 1'b1;
       want[widx(a)]     = qh_addr((q + 1) % num_qhs) | 32'h2;
       want[widx(a) + 1] = ep;
-      want[widx(a) + 2] = 32'h4000_0000;
+      want[widx(a) + 2] = {2'd1, 14'($urandom), 16'h0};  // the hub's port and address
       want[widx(a) + 3] = '0;
       want[widx(a) + 4] = qtd_addr(q, 0);
       want[widx(a) + 5] = 32'h1;
@@ -328,7 +331,7 @@ module usb_ehci_async_tb;
   function automatic logic has_work(int unsigned q);
     logic [15:0] o;
     o = widx(qh_addr(q));
-    if (!linked[q] || !high[q]) return 1'b0;
+    if (!linked[q] || !served[q]) return 1'b0;
     return want[o + 6][7] || (!want[o + 6][6] && next_qtd(q) != '0);
   endfunction
 
@@ -347,7 +350,7 @@ module usb_ehci_async_tb;
     want[o + 5]      = want[d + 1];
     want[o + 5][4:1] = want[o + 1][31:28];
     want[o + 6]      = want[d + 2];
-    want[o + 6][0]   = ping;
+    if (high[q]) want[o + 6][0] = ping;
     if (!want[o + 1][14]) want[o + 6][31] = data1;
     want[o + 7] = want[d + 3];
     for (int unsigned b = 1; b < 5; b++) begin
@@ -392,11 +395,13 @@ module usb_ehci_async_tb;
     if (is_stall || is_babble) begin
       t.halted = 1'b1;
       t.babble = is_babble;
+      if (!high[q]) t.split = 1'b0;
     end else begin
       t.xact_err = 1'b1;
       if (t.cerr == 2'd1) t.halted = 1'b1;
       if (t.cerr != '0) t.cerr--;
-      if (t.pid == QtdPidOut) t.ping = 1'b1;
+      if (t.pid == QtdPidOut && high[q]) t.ping = 1'b1;
+      if (t.halted && !high[q]) t.split = 1'b0;
     end
     write_nak(q);
     if (t.halted) begin
@@ -663,6 +668,137 @@ module usb_ehci_async_tb;
     answers[t.pid][pid]++;
   endtask
 
+  // The payload that the engine sends
+  task automatic check_payload(int unsigned q, logic [2:0] from_slot, int unsigned len);
+    logic [31:0] a;
+    for (int unsigned i = 0; i < len; i++) begin
+      usb_raddr = {from_slot, 10'(i)};
+      @(negedge clk);
+      a = payload_addr(q, i);
+      if (usb_rdata != want[widx(a)][8*a[1:0]+:8]) begin
+        check(1'b0, $sformatf("payload byte %0d", i));
+      end
+    end
+  endtask
+
+  // The translator's answers. Each of the lists is for one of the two splits.
+  int unsigned start_splits = 0;
+  int unsigned complete_splits = 0;
+  int unsigned split_errors = 0;
+  int unsigned repeats = 0;
+  logic        want_repeat = 1'b0;  // the engine must send the last complete-split again
+  int unsigned stops_in_repeat = 0;
+
+  task automatic serve_start(int unsigned q, qtd_token_t t, logic [2:0] from_slot,
+                             int unsigned expect_len);
+    logic [15:0] o;
+    xact_flags_t flags;
+    logic [3:0]  pid;
+    logic        unused_t;
+    unused_t = ^t;
+    o        = widx(qh_addr(q));
+    flags    = '0;
+    start_splits++;
+    if (t.pid != QtdPidIn) check_payload(q, from_slot, expect_len);
+    unique case ($urandom_range(7))
+      0: begin
+        pid = PidNak;
+        if (want[o + 1][31:28] != '0) nak_cnt--;
+        write_nak(q);
+      end
+      1: begin
+        unique case ($urandom_range(5))
+          0:       pid = PidNyet;
+          1:       pid = PidStall;
+          2:       pid = PidData0;
+          3:       pid = PidPreErr;
+          default: begin
+            pid   = PidAck;
+            flags = 7'(1 << $urandom_range(5, 1));
+          end
+        endcase
+        split_errors++;
+        fail(q, 1'b0, 1'b0);
+      end
+      default: begin
+        pid            = PidAck;
+        want[o + 6][1] = 1'b1;
+        if (t.cerr != '0 && t.pid != QtdPidSetup) want[o + 6][11:10] = 2'd3;
+        write_nak(q);
+      end
+    endcase
+    answer(flags, pid, 0);
+  endtask
+
+  // All but a good result
+  task automatic serve_complete(int unsigned q, qtd_token_t t, logic [10:0] expect_len,
+                                logic [10:0] max_packet);
+    logic [15:0] o;
+    xact_flags_t flags;
+    logic [3:0]  pid;
+    logic [10:0] len;
+    logic        again, unused_t;
+    unused_t = ^t;
+    o        = widx(qh_addr(q));
+    flags    = '0;
+    len      = '0;
+    again    = 1'b0;
+    complete_splits++;
+    unique case ($urandom_range(9))
+      // The device's NAK, which a SETUP must not have
+      0: begin
+        pid = PidNak;
+        if (t.pid == QtdPidSetup) fail(q, 1'b0, 1'b0);
+        else write_nak(q);
+        want[o + 6][1] = 1'b0;
+        if (want[o + 6][6]) want[widx(want[o + 3]) + 2] = want[o + 6];
+      end
+      1: begin
+        pid = PidStall;
+        fail(q, 1'b1, 1'b0);
+      end
+      2, 3, 4: begin
+        unique case ($urandom_range(3))
+          0:       pid = PidPreErr;
+          1:       pid = (t.pid == QtdPidIn) ? PidAck : PidData1;
+          default: begin
+            pid   = (t.pid == QtdPidIn) ? (t.data1 ? PidData1 : PidData0) : PidAck;
+            len   = expect_len;
+            flags = 7'(1 << $urandom_range(5, 1));
+          end
+        endcase
+        split_errors++;
+        fail(q, 1'b0, 1'b0);
+        // Without a limit on errors the next queue head comes first.
+        again = !want[o + 6][6] && t.cerr != '0;
+      end
+      5: begin
+        if (t.pid == QtdPidIn) begin
+          pid            = PidData0;
+          len            = max_packet;
+          flags.overflow = 1'b1;
+          fail(q, 1'b0, 1'b1);
+        end else begin
+          pid = PidStall;
+          fail(q, 1'b1, 1'b0);
+        end
+      end
+      default: begin
+        pid = PidNyet;
+        if (t.cerr != '0 && t.pid != QtdPidSetup) want[o + 6][11:10] = 2'd3;
+        if (want[o + 1][31:28] != '0) nak_cnt--;
+        write_nak(q);
+      end
+    endcase
+    if (again) begin
+      // The next transaction is the same one.
+      repeats++;
+      want_xact   = 1'b1;
+      want_repeat = 1'b1;
+    end
+    answer(flags, pid, len);
+  endtask
+
   task automatic serve(xact_req_t r);
     int unsigned q, max_packet, expect_len, n;
     logic [31:0] a;
@@ -670,20 +806,32 @@ module usb_ehci_async_tb;
     qtd_token_t  t;
     xact_flags_t flags;
     logic        ping, nyet, unused_t;
+    xact_split_t split;
     xact_kind_e  kind;
     int unsigned starts_seen;
     starts_seen = starts;
     q = 32'(r.addr) - 1;
     check(q < num_qhs && r.endp == 4'(q + 3), "address and endpoint");
     check(q == fetched_q && want_xact, "a transaction for the queue head just read");
-    want_xact  = 1'b0;
-    o          = widx(qh_addr(q));
-    t          = want[o + 6];
-    unused_t   = ^t;
-    max_packet = 32'(want[o + 1][26:16]);
+    want_xact   = 1'b0;
+    want_repeat = 1'b0;
+    o           = widx(qh_addr(q));
+    t           = want[o + 6];
+    unused_t    = ^t;
+    max_packet  = 32'(want[o + 1][26:16]);
     if (max_packet > 1024) max_packet = 1024;
     expect_len = 32'(t.total) < max_packet ? 32'(t.total) : max_packet;
-    ping       = (t.pid == QtdPidOut) && t.ping;
+    ping       = (t.pid == QtdPidOut) && t.ping && high[q];
+    split      = '0;
+    if (!high[q]) begin
+      split = '{en:       1'b1,
+                complete: t.split,
+                hub_addr: want[o + 2][22:16],
+                port:     want[o + 2][29:23],
+                s:        want[o + 1][12],
+                e:        1'b0,
+                ep_type:  want[o + 1][27] ? 2'd0 : 2'd2};
+    end
     unique case (t.pid)
       QtdPidOut: kind = ping ? XactPing : XactOut;
       QtdPidIn:  kind = XactIn;
@@ -691,7 +839,7 @@ module usb_ehci_async_tb;
     endcase
     check(r.kind == kind && r.data1 == t.data1 &&
           32'(r.len) == (t.pid == QtdPidIn ? max_packet : expect_len) &&
-          !r.iso && !r.low_on_full && !r.split.en, "the request");
+          !r.iso && !r.low_on_full && r.split == split, "the request");
     flags = '0;
     // Now and then it doesn't fit into the microframe, and the same request must come in the next.
     if (!only_good && $urandom_range(9) == 0) begin
@@ -716,12 +864,28 @@ module usb_ehci_async_tb;
       answer(flags, PidStall, 0);
       return;
     end
-    if (!only_good && $urandom_range(4) == 0 && t.pid != QtdPidSetup) begin
+    if (!high[q]) begin
+      if (!t.split) begin
+        serve_start(q, t, r.slot, expect_len);
+        return;
+      end
+      if ($urandom_range(1) == 0) begin
+        serve_complete(q, t, 11'(expect_len), 11'(max_packet));
+        return;
+      end
+      // It has the result, and the transfer goes on like one at high speed.
+      want[o + 6][1] = 1'b0;
+      if (t.pid != QtdPidIn) begin
+        progress(q, expect_len, 1'b0);
+        answer(flags, PidAck, 0);
+        return;
+      end
+    end else if (!only_good && $urandom_range(4) == 0 && t.pid != QtdPidSetup) begin
       serve_nak(q);
       answer(flags, PidNak, 0);
       return;
     end
-    if (!only_good && $urandom_range(5) == 0) begin
+    if (high[q] && !only_good && $urandom_range(5) == 0) begin
       serve_error(q, t, expect_len, max_packet);
       return;
     end
@@ -763,14 +927,7 @@ module usb_ehci_async_tb;
         answer(flags, t.data1 ? PidData1 : PidData0, 11'(n));
       end
     end else begin
-      for (int unsigned i = 0; i < expect_len; i++) begin
-        usb_raddr = {r.slot, 10'(i)};
-        @(negedge clk);
-        a = payload_addr(q, i);
-        if (usb_rdata != want[widx(a)][8*a[1:0]+:8]) begin
-          check(1'b0, $sformatf("payload byte %0d", i));
-        end
-      end
+      check_payload(q, r.slot, expect_len);
       progress(q, expect_len, 1'b0);
       nyet = (t.pid == QtdPidOut) && !only_good && 1'($urandom);
       if (nyet) want[o + 6][0] = 1'b1;
@@ -841,8 +998,23 @@ module usb_ehci_async_tb;
     enable = 1'b0;
     for (int unsigned i = 0; i < 5000 && active; i++) @(negedge clk);
     check(!active, "it stops");
+    if (want_repeat) begin
+      stops_in_repeat++;
+      check(addr_q == 27'(qh_addr(fetched_q) >> 5), "the queue head that must come first again");
+      want_repeat = 1'b0;
+    end
     repeat (10) @(negedge clk);
     check(&u_pktbuf.free_q, "every slot is free again");
+  endtask
+
+  // Stops the schedule after a complete-split that failed.
+  task automatic test_stop_in_repeat();
+    int unsigned repeats_before;
+    repeats_before = repeats;
+    for (int unsigned i = 0; i < 20000 && repeats == repeats_before; i++) @(negedge clk);
+    repeat ($urandom_range(30)) @(negedge clk);
+    stop();
+    start();
   endtask
 
   task automatic compare(string what);
@@ -915,7 +1087,7 @@ module usb_ehci_async_tb;
     for (int unsigned q = 0; q < num_qhs; q++) begin
       o = widx(qh_addr(q));
       t = want[o + 6];
-      if (linked[q] && high[q] && t.halted && !t.active && want[o + 3] != '0) begin
+      if (linked[q] && served[q] && t.halted && !t.active && want[o + 3] != '0) begin
         d = widx(want[o + 3]);
         // Only its own data: the pages may have some of another one too.
         total = bytes[32'(want[o + 3][11:5])];
@@ -984,8 +1156,10 @@ module usb_ehci_async_tb;
     do build(); while (num_qhs != 2);
     o       = widx(qh_addr(1));
     d       = widx(qtd_addr(1, 0));
-    high[0] = 1'b1;
-    high[1] = 1'b1;
+    high[0]   = 1'b1;
+    high[1]   = 1'b1;
+    served[0] = 1'b1;
+    served[1] = 1'b1;
     want[widx(qh_addr(0)) + 1][13:12] = SpeedHigh;
     want[widx(qh_addr(0)) + 4]        = 32'h1;
     want[widx(qh_addr(0)) + 6]        = '0;
@@ -1111,6 +1285,7 @@ module usb_ehci_async_tb;
         stop();
         start();
       end
+      if (i % 3 == 1) test_stop_in_repeat();
       repeat (5) begin
         repeat ($urandom_range(1000)) @(negedge clk);
         test_pause();
@@ -1138,6 +1313,10 @@ module usb_ehci_async_tb;
     check(sleeps > 200 && pings > 100 && doorbells > 100 && revivals > 20,
           $sformatf("%0d sleeps, %0d PINGs, %0d doorbells, %0d qTDs used again", sleeps, pings,
                     doorbells, revivals));
+    check(start_splits > 500 && complete_splits > 300 && split_errors > 100 && repeats > 30 &&
+          stops_in_repeat > 5,
+          $sformatf("%0d start- and %0d complete-splits, %0d errors, %0d repeats, %0d stops",
+                    start_splits, complete_splits, split_errors, repeats, stops_in_repeat));
     for (int unsigned i = 0; i < 60; i++) test_ahead(i % 3);
     fail_accesses = 1'b1;
     for (int unsigned i = 0; i < 60; i++) test_dma_error(i[0]);

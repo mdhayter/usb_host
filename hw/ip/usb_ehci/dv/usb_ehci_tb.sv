@@ -268,12 +268,10 @@ module usb_ehci_tb;
     answer(1);
   endtask
 
-  // Sends bytes as a data packet, and returns if an ACK came for it.
-  task automatic data_packet(logic toggle, logic [7:0] bytes [$], output logic acked);
+  task automatic send_data(logic [7:0] pid, logic [7:0] bytes [$]);
     logic [15:0] crc;
-    int unsigned waited;
     crc                  = '1;
-    u_device.dev_data[0] = pid_byte(toggle ? PidData1 : PidData0);
+    u_device.dev_data[0] = pid;
     foreach (bytes[i]) begin
       u_device.dev_data[i + 1] = bytes[i];
       crc                      = crc16_byte(crc, bytes[i]);
@@ -281,6 +279,12 @@ module usb_ehci_tb;
     u_device.dev_data[bytes.size() + 1] = ~crc[7:0];
     u_device.dev_data[bytes.size() + 2] = ~crc[15:8];
     answer(bytes.size() + 3);
+  endtask
+
+  // Sends bytes as a data packet, and returns if an ACK came for it.
+  task automatic data_packet(logic toggle, logic [7:0] bytes [$], output logic acked);
+    int unsigned waited;
+    send_data(pid_byte(toggle ? PidData1 : PidData0), bytes);
     waited = 0;
     while (!host_pkt && waited < 32'(bytes.size()) + 400) begin
       @(negedge clk_usb);
@@ -288,6 +292,137 @@ module usb_ehci_tb;
     end
     acked = host_pkt && host_len == 1 && u_device.host_data[0] == pid_byte(PidAck);
     check(acked, "the host's ACK");
+  endtask
+
+  // The other device: at high speed a hub, with a full-speed device on its port 2. The hub itself
+  // does nothing but the translator's work, with one buffer. The full-speed device has the same
+  // endpoints as the high-speed one.
+  localparam logic [6:0] HubAddr = 7'd3;
+  localparam logic [6:0] HubPort = 7'd2;
+
+  typedef struct {
+    logic        used;
+    logic [10:0] token;     // endpoint and address, as in the token
+    logic [7:0]  pid;       // of the token
+    longint      ready_at;  // when its transaction on the port has ended
+    logic [7:0]  result;
+    logic [7:0]  bytes [$];
+  } tt_t;
+  tt_t         tt;
+  logic        dev_is_hub = 1'b0;
+  int unsigned start_splits = 0;
+  int unsigned complete_splits = 0;
+  int unsigned split_nyets = 0;
+
+  // A transaction of the full-speed device. The hub takes its data at once, so nothing is lost
+  // between them.
+  int unsigned fs_left = 0;
+  task automatic full_speed_device(logic [7:0] pid, logic [3:0] endp, logic [7:0] data_pid,
+                                   logic [7:0] data [$]);
+    logic toggle;
+    // A status stage is always DATA1.
+    toggle    = dev_toggles[endp] || (endp == '0 && pid == pid_byte(PidOut));
+    tt.bytes  = {};
+    tt.result = pid_byte(PidAck);
+    if (pid == pid_byte(PidSetup)) begin
+      check(endp == '0 && data.size() == 8 && data_pid == pid_byte(PidData0), "a SETUP");
+      dev_toggles[0] = 1'b1;
+      fs_left        = 0;
+      if (data[1] == 8'd6) fs_left = (data[6] < 8'(DescLen)) ? 32'(data[6]) : DescLen;
+    end else if (pid == pid_byte(PidIn)) begin
+      check(endp == '0 || endp == EndpIn, "the endpoint of an IN");
+      if (endp != '0 && (dev_fifo.size() == 0 || $urandom_range(3) == 0)) begin
+        tt.result = pid_byte(PidNak);
+      end else begin
+        tt.result         = pid_byte(toggle ? PidData1 : PidData0);
+        dev_toggles[endp] = !toggle;
+        for (int unsigned i = 0; i < 64; i++) begin
+          if (endp == '0 && fs_left != 0) begin
+            tt.bytes.push_back(DevDesc[DescLen - fs_left]);
+            fs_left--;
+          end else if (endp != '0 && dev_fifo.size() != 0) begin
+            tt.bytes.push_back(dev_fifo.pop_front());
+          end
+        end
+        if (endp != '0) in_bytes += 32'(tt.bytes.size());
+      end
+    end else if (endp != '0 && $urandom_range(3) == 0) begin
+      tt.result = pid_byte(PidNak);
+    end else begin
+      check(pid == pid_byte(PidOut) && data_pid == pid_byte(toggle ? PidData1 : PidData0),
+            "an OUT");
+      check((endp == EndpOut && data.size() <= 64) || (endp == '0 && data.size() == 0),
+            "the endpoint of an OUT");
+      dev_toggles[endp] = !toggle;
+      foreach (data[i]) dev_fifo.push_back(data[i]);
+    end
+  endtask
+
+  // After a SPLIT token: the rest of the transaction
+  task automatic translator();
+    logic [7:0]  hub_byte, port_byte, type_byte, pid, data_pid;
+    logic [10:0] token;
+    logic [7:0]  data [$];
+    logic        complete, is_in, control;
+    int unsigned bytes;
+    logic [15:0] crc;
+    hub_byte  = u_device.host_data[1];
+    port_byte = u_device.host_data[2];
+    type_byte = u_device.host_data[3];
+    complete  = hub_byte[7];
+    check(host_len == 4 && hub_byte[6:0] == HubAddr && port_byte == {1'b0, HubPort} &&
+          type_byte[7:3] == crc5_split({type_byte[2:0], port_byte, hub_byte}), "a SPLIT");
+    @(negedge clk_usb);
+    while (!host_pkt) @(negedge clk_usb);
+    pid     = u_device.host_data[0];
+    token   = {u_device.host_data[2][2:0], u_device.host_data[1]};
+    is_in   = (pid == pid_byte(PidIn));
+    control = (token[10:7] == '0);
+    check(host_len == 3 && u_device.host_data[2][7:3] == crc5_token(token) &&
+          token[6:0] == dev_addr, "the token after a SPLIT");
+    check(type_byte[2:0] == (control ? 3'b000 : 3'b100), "the endpoint type in a SPLIT");
+    data     = {};
+    data_pid = '0;
+    if (!complete && !is_in) begin
+      @(negedge clk_usb);
+      while (!host_pkt) @(negedge clk_usb);
+      data_pid = u_device.host_data[0];
+      crc      = '1;
+      for (int unsigned i = 1; i < host_len; i++) crc = crc16_byte(crc, u_device.host_data[i]);
+      check(crc == Crc16Residual, "the data of a start-split");
+      for (int unsigned i = 1; i + 2 < host_len; i++) data.push_back(u_device.host_data[i]);
+    end
+    if (!complete) begin
+      start_splits++;
+      if (tt.used) begin
+        handshake(PidNak);
+      end else begin
+        tt.used     = 1'b1;
+        tt.token    = token;
+        tt.pid      = pid;
+        full_speed_device(pid, token[10:7], data_pid, data);
+        // The data and 8 bytes more, each of 40 cycles
+        bytes       = 8 + data.size() + tt.bytes.size();
+        tt.ready_at = $time + longint'(10 * 40 * bytes);
+        handshake(PidAck);
+      end
+    end else begin
+      complete_splits++;
+      check(tt.used && tt.token == token && tt.pid == pid,
+            "a complete-split without its start-split");
+      if ($time < tt.ready_at) begin
+        split_nyets++;
+        handshake(PidNyet);
+      end else begin
+        tt.used = 1'b0;
+        if (tt.result == pid_byte(PidData0) || tt.result == pid_byte(PidData1)) begin
+          send_data(tt.result, tt.bytes);
+        end else begin
+          u_device.dev_data[0] = tt.result;
+          answer(1);
+        end
+      end
+    end
   endtask
 
   // The device. A control transfer's data stage is empty or the device descriptor.
@@ -307,6 +442,8 @@ module usb_ehci_tb;
         dev_addr_next = '0;
         dev_toggles   = '0;
         dev_fifo      = {};
+      end else if (dev_is_hub && host_pkt && u_device.host_data[0] == pid_byte(PidSplit)) begin
+        translator();
       end else if (host_pkt && host_len == 3 && u_device.host_data[0] != pid_byte(PidSof) &&
                    u_device.host_data[1][6:0] != dev_addr) begin
         // For another device: a SETUP, with its data packet
@@ -424,6 +561,14 @@ module usb_ehci_tb;
     u_mem.mem[index(qh) + 4] = Terminate;
     u_mem.mem[index(qh) + 5] = Terminate;
     for (int unsigned i = 6; i < 12; i++) u_mem.mem[index(qh) + i] = '0;
+  endtask
+
+  // For a full-speed endpoint behind the hub, with 64-byte packets. C is for control.
+  task automatic write_split_qh(logic [31:0] qh, logic [31:0] next, logic [3:0] endp, logic head);
+    write_qh(qh, next, dev_addr, endp, head, head, 64);
+    u_mem.mem[index(qh) + 1][13:12] = SpeedFull;
+    u_mem.mem[index(qh) + 1][27]    = (endp == '0);
+    u_mem.mem[index(qh) + 2][29:16] = {HubPort, HubAddr};
   endtask
 
   // One more qTD: it returns its address, and the caller links it.
@@ -669,6 +814,36 @@ module usb_ehci_tb;
     set_address(7'd5);
   endtask
 
+  // The same transfers with a full-speed device behind a hub
+  task automatic test_hub();
+    logic [31:0] status;
+    logic        unused_status;
+    int unsigned out_time, in_time;
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun);
+    status = 32'h8000;
+    while (status[15]) read_reg(USB_EHCI_USBSTS_OFFSET, status);
+    unused_status = ^status;
+    dev_is_hub    = 1'b1;
+    dev_addr      = 7'd9;
+    dev_addr_next = 7'd9;
+    dev_toggles   = '0;
+    dev_fifo      = {};
+    write_split_qh(QhCtrl, QhOut, 4'd0, 1'b1);
+    write_split_qh(QhOut, QhIn, EndpOut, 1'b0);
+    write_split_qh(QhIn, QhCtrl, EndpIn, 1'b0);
+    write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun | CmdAsync);
+    control(64'h0040_0000_0100_0680, 64, 15'(64 - DescLen));
+    for (int unsigned i = 0; i < DescLen; i++) begin
+      check(u_mem.mem[index(Requests) + 64 + i / 4][8 * (i % 4)+:8] == DevDesc[i],
+            "a byte of the full-speed device's descriptor");
+    end
+    bulk(1, 1'b1, out_time, in_time);
+    $display("%0d start- and %0d complete-splits, %0d NYETs, %.2f Mbyte/s", start_splits,
+             complete_splits, split_nyets, 2.0 * mbytes_per_s(BulkBytes, out_time + in_time));
+    check(start_splits > 2 * BulkBytes / 64 && split_nyets > 100, "enough splits");
+    dev_is_hub = 1'b0;
+  endtask
+
   // A device that sends near the end of a microframe or frame: the port is disabled only if it
   // still sends at EOF2.
   task automatic test_babble();
@@ -822,6 +997,7 @@ module usb_ehci_tb;
     set_address(7'd0);
     control(64'h0012_0000_0100_0680, 18, 0);
 
+    test_hub();
     write_reg(USB_EHCI_USBCMD_OFFSET, CmdRun);
     test_babble();
 

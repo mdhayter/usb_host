@@ -15,7 +15,10 @@
 // After a pass over the whole list without a transaction it sleeps, for SleepCycles or until the
 // next microframe.
 //
-// Queue heads of full- and low-speed endpoints are passed over.
+// A full- or low-speed endpoint is behind a hub, whose translator takes a transaction with a
+// start-split and gives its result to a complete-split (EHCI 1.0 section 4.12.1). Each of the two
+// is a transaction here, and the queue head's SplitXState says which is next. A complete-split that
+// fails is sent again at once.
 
 `include "prim_assert.sv"
 
@@ -86,6 +89,7 @@ module usb_ehci_async
   // Words of a queue head. From WordNext on they are the overlay, laid out as a qTD.
   localparam logic [3:0] WordLink    = 4'd0;
   localparam logic [3:0] WordEp      = 4'd1;
+  localparam logic [3:0] WordHub     = 4'd2;
   localparam logic [3:0] WordCurrent = 4'd3;
   localparam logic [3:0] WordNext    = 4'd4;
   localparam logic [3:0] WordAlt     = 4'd5;
@@ -132,6 +136,7 @@ module usb_ehci_async
   logic              new_q, new_d;          // the overlay has a qTD that the one in memory hasn't
   logic              reloaded_q, reloaded_d;  // it has another NAK counter than the one in memory
   logic              retired_q, retired_d;
+  logic              again_q, again_d;    // this queue head goes on, not the next one
   logic              usbint_q, usbint_d;
   logic              usberrint_q, usberrint_d;
   logic              slot_used_q, slot_used_d;
@@ -151,6 +156,8 @@ module usb_ehci_async
   logic [3:0]  nak_cnt;             // loaded again if this is the time for it
   logic        dtc;                 // the toggle comes from the qTD, not from the queue head
   logic [1:0]  eps;                 // endpoint speed, as usb_speed_e
+  logic        split;               // through a hub's translator
+  logic        complete;            // and the next one is a complete-split
   logic        use_alt;
   logic [31:5] next_qtd;
   logic        next_end;            // T: there is no next qTD
@@ -160,6 +167,8 @@ module usb_ehci_async
   assign nak_reload = qh_q[WordEp][31:28];
   assign dtc        = qh_q[WordEp][14];
   assign eps        = qh_q[WordEp][13:12];
+  assign split      = (eps != SpeedHigh);
+  assign complete   = split && token.split;
   assign use_alt    = (token.total != '0) && !qh_q[WordAlt][0];
   assign next_qtd   = use_alt ? qh_q[WordAlt][31:5] : qh_q[WordNext][31:5];
   assign next_end   = !use_alt && qh_q[WordNext][0];
@@ -172,11 +181,12 @@ module usb_ehci_async
   qtd_token_t  token_next;
   logic [11:0] offset_next;
   logic [3:0]  nak_cnt_next;
-  logic        ping, moved, retired, usbint, usberrint;
+  logic        ping, moved, again, retired, usbint, usberrint;
   logic        store;  // an IN's payload goes to memory
 
   usb_ehci_qtd u_qtd (
     .token_i     (token),
+    .split_i     (split),
     .offset_i    (qh_q[WordBuf][11:0]),
     .max_packet_i(max_packet),
     .nak_reload_i(nak_reload),
@@ -188,6 +198,7 @@ module usb_ehci_async
     .offset_o    (offset_next),
     .nak_cnt_o   (nak_cnt_next),
     .moved_o     (moved),
+    .again_o     (again),
     .retired_o   (retired),
     .usbint_o    (usbint),
     .usberrint_o (usberrint)
@@ -213,7 +224,8 @@ module usb_ehci_async
   logic        moving_q, moving_d;
   logic        failed_q, failed_d;  // an access of its failed, which stops the controller
 
-  // The packet after this one, if this one is an OUT that goes well
+  // The packet after this one, if this one is an OUT that goes well. Not through a translator,
+  // which is slower than the memory.
   logic [14:0] ahead_total;
   logic [10:0] ahead_len;
   logic [12:0] ahead_offset;
@@ -234,7 +246,7 @@ module usb_ehci_async
   logic [2:0]  ahead_slot_q, ahead_slot_d;
   place_t      ahead_place_q, ahead_place_d;
   logic        ahead_hit;
-  assign ahead_hit = ahead_valid_q && token.pid == QtdPidOut && !ping &&
+  assign ahead_hit = ahead_valid_q && token.pid == QtdPidOut && !ping && !split &&
                      ahead_place_q == {qh_q[WordCurrent][31:5], token.c_page, qh_q[WordBuf][11:0]};
 
   assign move_valid_o     = moving_q;
@@ -260,6 +272,16 @@ module usb_ehci_async
         xreq_o.len  = max_packet;
       end
     endcase
+    if (split) begin
+      xreq_o.split = '{en:       1'b1,
+                       complete: complete,
+                       hub_addr: qh_q[WordHub][22:16],
+                       port:     qh_q[WordHub][29:23],
+                       s:        (eps == SpeedLow),
+                       e:        1'b0,
+                       // C: a control endpoint
+                       ep_type:  qh_q[WordEp][27] ? 2'd0 : 2'd2};
+    end
   end
 
   /////////////////
@@ -327,6 +349,7 @@ module usb_ehci_async
     new_d           = new_q;
     reloaded_d      = reloaded_q;
     retired_d       = retired_q;
+    again_d         = again_q;
     usbint_d        = usbint_q;
     usberrint_d     = usberrint_q;
     slot_used_d     = slot_used_q;
@@ -388,6 +411,7 @@ module usb_ehci_async
       StReadQh: begin
         new_d       = 1'b0;
         retired_d   = 1'b0;
+        again_d     = 1'b0;
         usbint_d    = 1'b0;
         usberrint_d = 1'b0;
         if (desc_rword_we_i) begin
@@ -422,7 +446,7 @@ module usb_ehci_async
             sleep_d    = SleepWidth'(SleepCycles);
             doorbell_d = 1'b0;
             state_d    = StSleep;
-          end else if (eps != SpeedHigh || token.halted) begin
+          end else if (eps == 2'd3 || token.halted) begin
             state_d = StNext;
           end else if (token.active) begin
             state_d = (nak_reload != '0 && nak_cnt == '0) ? StNext : StStart;
@@ -436,12 +460,14 @@ module usb_ehci_async
       end
 
       // The qTD becomes the overlay. Only with DTC does its toggle count, and the PING state is the
-      // endpoint's.
+      // endpoint's, at high speed.
       StReadQtd: begin
         if (desc_rword_we_i) begin
           qh_d[WordNext + desc_rword_idx_i] = desc_rword_i;
           if (desc_rword_idx_i == QtdWordToken) begin
-            qh_d[WordToken][0] = token.ping;
+            if (!split) begin
+              qh_d[WordToken][0] = token.ping;
+            end
             if (!dtc) begin
               qh_d[WordToken][31] = token.data1;
             end
@@ -473,7 +499,7 @@ module usb_ehci_async
           slot_take_o = 1'b1;
           slot_used_d = 1'b1;
           slot_d      = slot_i;
-          state_d     = (token.pid == QtdPidIn || ping) ? StSend : StFill;
+          state_d     = (token.pid == QtdPidIn || ping || complete) ? StSend : StFill;
         end
       end
 
@@ -505,8 +531,8 @@ module usb_ehci_async
       end
 
       StWait: begin
-        if (token.pid == QtdPidOut && !ping && ahead_total != '0 && !ahead_valid_q && !moving_q &&
-            slot_valid_i && enable_i) begin
+        if (token.pid == QtdPidOut && !ping && !split && ahead_total != '0 && !ahead_valid_q &&
+            !moving_q && slot_valid_i && enable_i) begin
           slot_take_o   = 1'b1;
           ahead_valid_d = 1'b1;
           ahead_slot_d  = slot_i;
@@ -540,11 +566,12 @@ module usb_ehci_async
       StResult: begin
         if (!(store && moving_q)) begin
           retired_d   = retired;
+          again_d     = again;
           usbint_d    = usbint;
           usberrint_d = usberrint;
           // Now it has run.
           reclamation_d = 1'b1;
-          state_d       = (new_q || reloaded_q || token_next != token ||
+          state_d       = (new_q || reloaded_q || again || token_next != token ||
                            nak_cnt_next != qh_q[WordAlt][4:1]) ?
                           StWriteQh : StNext;
           qh_d[WordAlt][4:1]  = nak_cnt_next;
@@ -578,7 +605,8 @@ module usb_ehci_async
 
       StWriteQh: begin
         if (desc_done_i) begin
-          state_d = desc_err_i ? StError : retired_q ? StWriteQtd : StNext;
+          state_d = desc_err_i ? StError : retired_q ? StWriteQtd :
+                    (again_q && enable_i) ? StSend : StNext;
         end
       end
 
@@ -588,12 +616,13 @@ module usb_ehci_async
         end
       end
 
-      // As in StSleep, it waits for the payload if the schedule ends.
+      // As in StSleep, it waits for the payload if the schedule ends. A complete-split that is
+      // still to be sent again is the first when the schedule goes on.
       StNext: begin
         if (enable_i || !moving_q) begin
           release_d[slot_q] = release_d[slot_q] || slot_used_q;
           slot_used_d       = 1'b0;
-          addr_we_o         = 1'b1;
+          addr_we_o         = !again_q;
           usbint_o          = usbint_q;
           usberrint_o       = usberrint_q;
           doorbell_d        = doorbell_i;
@@ -626,6 +655,7 @@ module usb_ehci_async
       new_q         <= 1'b0;
       reloaded_q    <= 1'b0;
       retired_q     <= 1'b0;
+      again_q       <= 1'b0;
       usbint_q      <= 1'b0;
       usberrint_q   <= 1'b0;
       slot_used_q   <= 1'b0;
@@ -648,6 +678,7 @@ module usb_ehci_async
       new_q         <= new_d;
       reloaded_q    <= reloaded_d;
       retired_q     <= retired_d;
+      again_q       <= again_d;
       usbint_q      <= usbint_d;
       usberrint_q   <= usberrint_d;
       slot_used_q   <= slot_used_d;
