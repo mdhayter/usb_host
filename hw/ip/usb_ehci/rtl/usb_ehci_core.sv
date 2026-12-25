@@ -6,7 +6,7 @@
 // add that.
 //
 // So far it has the registers. Behind PORTSC, FRINDEX and the PHY registers there is nothing yet,
-// and the ports are off.
+// the ports are off, and nothing asks for DMA.
 
 `include "prim_assert.sv"
 
@@ -31,7 +31,19 @@ module usb_ehci_core
   input  tlul_pkg::tl_h2d_t                         tl_d_i,
   output tlul_pkg::tl_d2h_t                         tl_d_o,
 
-  // The connection to memory
+  // Bursts to the DMA back-end (see usb_ehci_dma_tlul)
+  output logic                                      dma_req_valid_o,
+  input  logic                                      dma_req_ready_i,
+  output dma_req_t                                  dma_req_o,
+  output logic                                      dma_wvalid_o,
+  input  logic                                      dma_wready_i,
+  output logic [31:0]                               dma_wdata_o,
+  output logic [3:0]                                dma_wstrb_o,
+  input  logic                                      dma_rsp_valid_i,
+  input  dma_rsp_t                                  dma_rsp_i,
+  input  logic                                      dma_idle_i,
+  input  logic                                      dma_err_i,
+  input  logic [31:0]                               dma_err_addr_i,
   input  logic                                      dma_intg_err_i,
 
   // Alerts and interrupts
@@ -103,8 +115,8 @@ module usb_ehci_core
     .port_change_i     (1'b0),
     .rollover_i        (1'b0),
     .async_advance_i   (1'b0),
-    .dma_err_i         (1'b0),
-    .dma_err_addr_i    ('0),
+    .dma_err_i,
+    .dma_err_addr_i,
     .intr_o            (ehci_irq)
   );
 
@@ -136,6 +148,19 @@ module usb_ehci_core
   assign hw2reg.portsc     = '0;
   assign hw2reg.phy_acc    = '0;
   assign hw2reg.phy_status = '0;
+
+  /////////
+  // DMA //
+  /////////
+
+  assign dma_req_valid_o = 1'b0;
+  assign dma_req_o       = '0;
+  assign dma_wvalid_o    = 1'b0;
+  assign dma_wdata_o     = '0;
+  assign dma_wstrb_o     = '0;
+
+  logic unused_dma;
+  assign unused_dma = ^{dma_req_ready_i, dma_wready_i, dma_rsp_valid_i, dma_rsp_i, dma_idle_i};
 
   ////////////
   // Status //

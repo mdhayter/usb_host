@@ -4,7 +4,7 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is not complete: `rtl/` has the link layer for one port, from the transaction engine to the ULPI adapter, and the registers, with nothing between the two yet.
+The block is not complete: `rtl/` has the link layer for one port, from the transaction engine to the ULPI adapter, the registers and the DMA back-end, with nothing between them yet.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 
@@ -265,10 +265,12 @@ If profiling shows the descriptor reads limit throughput, a small cache of the n
 ## DMA engine
 
 - **Requests:** descriptor reads and write-backs from the schedule engine (16 to 64 bytes each), and data between memory and the packet buffers, split at 4 KiB page boundaries as EHCI's buffer pointers require.
-  Inside the block they are bursts: an address, a length of up to 64 bytes, and a data stream for writes and reads, with responses in order.
+  Inside the block they are bursts of 1 to 16 words: an address, a length, and a stream of words in each direction, with responses in order.
+  Each word of a read is answered, and a write as a whole.
+- **A burst that is accepted is finished,** whatever happens to the controller, so that a reset by `USBCMD.HCRESET` can't break off an access on the bus: the back-end is not part of what it resets, and reports when it has nothing left.
 - **Two bus back-ends,** chosen by the design, behind the same burst interface:
-  - **TL-UL host port `dma`** (the comportable `usb_ehci`, for Pavona tops): through `tlul_adapter_host`, with bus integrity on requests and checked on responses, 32 bits wide as Pavona's crossbar is.
-    TL-UL has no bursts, so each burst becomes single 32-bit accesses, and throughput is about outstanding requests × 4 bytes ÷ memory latency: keeping up with back-to-back bulk (about 53 Mbyte/s) needs about 13 outstanding reads at 1 us latency, and 4 at 300 ns.
+  - **TL-UL host port `dma`** (the comportable `usb_ehci`, for Pavona tops), `usb_ehci_dma_tlul`: through `tlul_adapter_host`, with bus integrity on requests and checked on responses, 32 bits wide as Pavona's crossbar is.
+    TL-UL has no bursts, so each burst becomes single 32-bit accesses, also from more than one burst at a time, and throughput is about outstanding requests × 4 bytes ÷ memory latency: keeping up with back-to-back bulk (about 53 Mbyte/s) needs about 13 outstanding reads at 1 us latency, and 4 at 300 ns.
     The depth is the parameter `DmaMaxReqs` (default 4), set by each top for its memory's latency.
   - **AXI4 manager** (`usb_ehci_dma_axi`, for Mocha, whose memory is on AXI): plain AXI4 ports with width parameters, as SpinalHDL's AXI4 OHCI netlist has, so a chip level adapts them to its own AXI types.
     A burst is one AXI4 burst, so one outstanding 64-byte burst at 1 us latency already moves about 64 Mbyte/s.

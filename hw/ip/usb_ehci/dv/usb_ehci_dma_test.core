@@ -1,0 +1,18 @@
+CAPI=2:
+# Copyright Mark Hayter.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+name: "lowrisc:dv:usb_ehci_dma_test"
+description: "Random bursts for the DMA back-ends of usb_ehci, checked, for their unit tests"
+filesets:
+  files_dv:
+    depend:
+      - lowrisc:ip:usb_ehci_pkg
+    files:
+      - usb_ehci_dma_test.sv
+    file_type: systemVerilogSource
+
+targets:
+  default:
+    filesets:
+      - files_dv

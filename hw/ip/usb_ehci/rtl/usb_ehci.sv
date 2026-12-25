@@ -13,6 +13,7 @@ module usb_ehci
   parameter int unsigned NumPorts   = 1,
   parameter int unsigned NumSlots   = 4,     // 1024-byte packet buffer slots
   parameter int unsigned IsoLead    = 1,     // microframes
+  parameter int unsigned DmaMaxReqs = 4,     // most DMA accesses outstanding
   parameter bit          Companion  = 1'b0,
   parameter bit          RootPortTt = 1'b1,
   parameter logic [NumAlerts-1:0] AlertAsyncOn = {NumAlerts{1'b1}},
@@ -61,6 +62,16 @@ module usb_ehci
     $error("usb_ehci: there is no companion interface yet");
   end
 
+  logic        dma_req_valid, dma_req_ready;
+  dma_req_t    dma_req;
+  logic        dma_wvalid, dma_wready;
+  logic [31:0] dma_wdata;
+  logic [3:0]  dma_wstrb;
+  logic        dma_rsp_valid;
+  dma_rsp_t    dma_rsp;
+  logic        dma_idle, dma_err, dma_intg_err;
+  logic [31:0] dma_err_addr;
+
   usb_ehci_core #(
     .NumPorts       (NumPorts),
     .NumSlots       (NumSlots),
@@ -75,7 +86,19 @@ module usb_ehci
     .rst_usb_ni,
     .tl_d_i,
     .tl_d_o,
-    .dma_intg_err_i(1'b0),
+    .dma_req_valid_o(dma_req_valid),
+    .dma_req_ready_i(dma_req_ready),
+    .dma_req_o      (dma_req),
+    .dma_wvalid_o   (dma_wvalid),
+    .dma_wready_i   (dma_wready),
+    .dma_wdata_o    (dma_wdata),
+    .dma_wstrb_o    (dma_wstrb),
+    .dma_rsp_valid_i(dma_rsp_valid),
+    .dma_rsp_i      (dma_rsp),
+    .dma_idle_i     (dma_idle),
+    .dma_err_i      (dma_err),
+    .dma_err_addr_i (dma_err_addr),
+    .dma_intg_err_i (dma_intg_err),
     .alert_rx_i,
     .alert_tx_o,
     .intr_ehci_o,
@@ -85,8 +108,27 @@ module usb_ehci
     .usb_overcurrent_i
   );
 
-  // The DMA port is idle until there is a DMA engine.
-  assign dma_tl_h_o = tlul_pkg::TL_H2D_DEFAULT;
+  usb_ehci_dma_tlul #(
+    .MaxReqs(DmaMaxReqs)
+  ) u_dma (
+    .clk_i,
+    .rst_ni,
+    .req_valid_i(dma_req_valid),
+    .req_ready_o(dma_req_ready),
+    .req_i      (dma_req),
+    .wvalid_i   (dma_wvalid),
+    .wready_o   (dma_wready),
+    .wdata_i    (dma_wdata),
+    .wstrb_i    (dma_wstrb),
+    .rsp_valid_o(dma_rsp_valid),
+    .rsp_o      (dma_rsp),
+    .idle_o     (dma_idle),
+    .err_o      (dma_err),
+    .err_addr_o (dma_err_addr),
+    .intg_err_o (dma_intg_err),
+    .tl_h_o     (dma_tl_h_o),
+    .tl_h_i     (dma_tl_h_i)
+  );
 
   // Without a companion its line stays idle (J).
   assign companion_rx_dp_o       = '1;
@@ -95,8 +137,8 @@ module usb_ehci
   assign companion_overcurrent_o = '0;
 
   logic unused_inputs;
-  assign unused_inputs = ^{scan_rst_ni, scanmode_i, dma_tl_h_i, companion_tx_d_i,
-                           companion_tx_se0_i, companion_tx_oe_i, companion_power_i};
+  assign unused_inputs = ^{scan_rst_ni, scanmode_i, companion_tx_d_i, companion_tx_se0_i,
+                           companion_tx_oe_i, companion_power_i};
 
   ////////////////
   // Assertions //

@@ -11,12 +11,14 @@ filesets:
       - lowrisc:ip:usb_ehci_pkg
       - lowrisc:prim:all
       - lowrisc:prim:rst_sync
+      - lowrisc:tlul:adapter_host
       - lowrisc:tlul:headers
     files:
       - rtl/usb_ehci_reg_pkg.sv
       - rtl/usb_ehci_reg_top.sv
       - rtl/usb_ehci.sv
       - rtl/usb_ehci_core.sv
+      - rtl/usb_ehci_dma_tlul.sv
       - rtl/usb_ehci_frame_timer.sv
       - rtl/usb_ehci_link.sv
       - rtl/usb_ehci_phy_mon.sv

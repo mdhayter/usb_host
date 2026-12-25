@@ -238,4 +238,18 @@ package usb_ehci_pkg;
     logic [10:0] len;  // IN: bytes of payload received
   } xact_rsp_t;
 
+  // A burst of DMA inside the block: 1 to 16 words
+  typedef struct packed {
+    logic        we;
+    logic [31:2] addr;
+    logic [3:0]  len;   // words - 1
+  } dma_req_t;
+
+  // The answer: one for each word of a read, and one for the whole of a write
+  typedef struct packed {
+    logic [31:0] data;
+    logic        last;
+    logic        err;   // the access failed, or for a write, any of its accesses
+  } dma_rsp_t;
+
 endpackage

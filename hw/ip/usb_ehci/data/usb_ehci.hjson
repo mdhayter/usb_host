@@ -82,7 +82,7 @@
     },
     { name:    "DmaMaxReqs",
       desc:    '''
-               Most DMA reads outstanding on the dma port.
+               Most DMA accesses outstanding on the dma port, reads and writes.
                Throughput on TL-UL is about DmaMaxReqs x 4 bytes / memory latency; back-to-back high-speed bulk needs about 53 Mbyte/s.
                The AXI4 variant (see ../doc/architecture.md, "DMA engine") moves up to 64 bytes per request.
                ''',
