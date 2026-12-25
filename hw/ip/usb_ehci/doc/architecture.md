@@ -4,8 +4,8 @@ This document describes how `usb_ehci` is built: its layers, clock domains, data
 The [theory of operation](theory_of_operation.md) describes the block's behaviour as software and the rest of the chip see it; this document is for the people who write and review the RTL.
 The integrated root-port transaction translator has [a document of its own](root_port_tt.md).
 
-The block is not complete: `rtl/` runs control and bulk transfers on one port, with devices of every speed on the port and behind hubs, and interrupt transfers at high speed and through high-speed hubs.
-Interrupt transfers of a full- or low-speed device on the port, isochronous ones, suspend and the companion are still to come.
+The block is not complete: `rtl/` runs control and bulk transfers on one port, with devices of every speed on the port and behind hubs, and interrupt transfers with the same devices.
+Isochronous transfers, suspend and the companion are still to come.
 Its [starting point](#starting-point-the-imported-link-layer) was an imported link layer.
 Where this document gives a size, a depth or a latency, it is an estimate to be confirmed by the design.
 

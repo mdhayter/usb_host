@@ -153,10 +153,13 @@ The translator uses USB 2.0's order (section 11.14.2.3): the next pending period
 Periodic transactions follow the microframe pipeline of USB 2.0 section 11.18:
 
 - A start-split received in microframe X becomes pending at the start of X+1, and is dropped at the start of X+4 if it has not run.
-  An interrupt transaction still running then is aborted.
-- Results are collected by the microframe they finish in, and answer the complete-splits of the next one.
-  An IN packet still arriving at the end of a microframe is returned in part, without its last two bytes, which may be the CRC (`MDATA`).
-- Any periodic transaction still running at the end of the frame is aborted.
+  An interrupt transaction may not run into X+4 or past the end of the frame.
+  A hub aborts one that does; here one that could is not started, and is tried again in the next microframe until it is dropped.
+- The result of an interrupt transaction answers the first complete-split after its end, and is dropped at the start of X+5 if none came.
+  A hub returns an IN packet that is still arriving at the end of a microframe in part (`MDATA`).
+  Here the complete-split gets NYET and the next one all of it, which the schedule engine takes in the same way.
+- An isochronous IN packet can be longer than a microframe, and is returned in parts, each without its last two bytes, which may be the CRC (`MDATA`).
+- An isochronous transaction still running at the end of the frame is aborted.
 - Isochronous OUT data comes in pieces of up to 188 bytes, one per microframe, while the packet is already on the wire.
 
 Being inside the controller removes some of a hub's work: a split is never lost or corrupted on the way, so there are no retried start- or complete-splits to recognise and no search against a deadline.
@@ -164,7 +167,7 @@ A complete-split can still find no entry, and is then answered with NYET.
 
 ### Buffers
 
-The buffers are those USB 2.0 section 11.19 gives for a hub's TT:
+USB 2.0 section 11.19 gives these buffers for a hub's TT:
 
 | Buffer | Data | State |
 |---|---|---|
@@ -173,12 +176,18 @@ The buffers are those USB 2.0 section 11.19 gives for a hub's TT:
 | Control and bulk (2 transactions) | 128 bytes | 2 entries of 4 bytes |
 | Total | 1256 bytes | 392 bytes |
 
-The total is 1648 bytes, which fits one 2 KiB RAM (one RAMB18 on the Genesys 2), so smaller buffers would save nothing.
-`usb_ehci_tt` has only the 128 bytes for control and bulk so far.
+The total is 1648 bytes, so one 2 KiB RAM (one RAMB18 on the Genesys 2) is enough.
+`usb_ehci_tt` divides it so for now:
+
+- **Control and bulk:** 2 buffers of 64 bytes.
+- **Interrupt:** 16 buffers of 64 bytes, each for one transaction from its start-split until its result is collected.
+  Their state is in registers.
+- **Isochronous:** the 896 bytes that are left.
+
 The RAM is in `clk_usb_i`, apart from the packet buffer: a split's data is copied between a packet buffer slot and the translator, at most 188 bytes or 3.2 us.
 
-Linux stays below 16 start-splits per microframe by its budget.
-TinyUSB does not budget, so more than 16 full- and low-speed interrupt endpoints due in one frame would overflow; a start-split without room is dropped, and its complete-split answered with NYET, which the driver sees as an error.
+Linux budgets the time of a frame, and spreads the start-splits over its microframes.
+TinyUSB does neither, so more than 16 full- and low-speed interrupt endpoints due in one frame would overflow; a start-split without room is dropped, and its complete-split answered with NYET, which the driver sees as an error.
 
 ### Polling for results
 
@@ -214,8 +223,8 @@ The translator is built in steps, alongside the parts of the controller it depen
 4. **Interrupt:** with split transactions on the periodic schedule.
 5. **Isochronous:** with siTDs.
 
-Steps 1 to 3 are done, and tested only in simulation so far.
-Until step 4 is, a periodic split transaction to the root hub ends with a transaction error, so a keyboard on a root port enumerates and gives no input.
+Steps 1 to 4 are done, and tested only in simulation so far.
+Until step 5 is, an isochronous split transaction to the root hub ends with a transaction error.
 
 ## Open questions
 

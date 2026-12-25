@@ -1028,6 +1028,7 @@ module usb_ehci_tb;
     wait_schedules(2'b10);
     repeat (UframeCycles + 100) @(negedge clk);
     write_reg(USB_EHCI_USBSTS_OFFSET, StsInt);
+    repeat (10) @(negedge clk);
   endtask
 
   task automatic test_hub();
@@ -1058,6 +1059,7 @@ module usb_ehci_tb;
       $display("full speed on the root port: %.2f Mbyte/s",
                2.0 * mbytes_per_s(BulkBytes, out_time + in_time));
     end
+    test_split_interrupt(eps, 14'h0);
 
     // A device that doesn't answer: the translator tries three times, and then the queue halts.
     dev_silent    = 1'b1;

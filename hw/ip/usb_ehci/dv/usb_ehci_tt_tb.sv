@@ -2,9 +2,9 @@
 // Licensed under the Apache License, Version 2.0, see LICENSE for details.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Unit test of usb_ehci_tt (run.sh): random splits for a few endpoints, with a model of the packet
-// buffer, and one of usb_ehci_xact that gives random results. A reference model of the two buffers
-// says what each split must be answered with, and what must run on the port.
+// Unit test of usb_ehci_tt for control and bulk (run.sh): random splits for a few endpoints, with a
+// model of the packet buffer, and one of usb_ehci_xact that gives random results. A reference model
+// of the two buffers says what each split must be answered with, and what must run on the port.
 // Prints PASS or FAIL.
 
 module usb_ehci_tt_tb;
@@ -38,6 +38,7 @@ module usb_ehci_tt_tb;
   logic        enabled = 1'b0;
   usb_speed_e  speed = SpeedFull;
   logic        uframe = 1'b0;
+  logic [15:0] xtime_left;
 
   usb_ehci_tt u_dut (
     .clk_i       (clk),
@@ -56,7 +57,10 @@ module usb_ehci_tt_tb;
     .enabled_i   (enabled),
     .speed_i     (speed),
     .uframe_i    (uframe),
+    .uframe_num_i('0),
+    .time_left_i ('1),
     .result_o    (result),
+    .xtime_left_o(xtime_left),
     .xreq_valid_o(xreq_valid),
     .xreq_ready_i(xreq_ready),
     .xreq_o      (xreq),
@@ -204,6 +208,7 @@ module usb_ehci_tt_tb;
     lost          = 1'b0;
     runs++;
     @(negedge clk);
+    check(xtime_left == '1, "the whole time that is left");
     // The payload, slower than the copies, so that they overlap
     for (int unsigned i = 0; r.kind != XactIn && i < held[e].len; i++) begin
       xbuf_raddr = {r.slot, 10'(i)};
@@ -494,9 +499,9 @@ module usb_ehci_tt_tb;
     transact(a);
     check(a.flags.aborted && a.pid == '0, "a transaction without a split");
     req.split.en      = 1'b1;
-    req.split.ep_type = 1'($urandom) ? 2'd1 : 2'd3;
+    req.split.ep_type = 2'd1;
     transact(a);
-    check(a.flags.aborted && a.pid == '0, "a periodic split");
+    check(a.flags.aborted && a.pid == '0, "an isochronous split");
     check(num_held() < 3, "nothing is held of them");
   endtask
 

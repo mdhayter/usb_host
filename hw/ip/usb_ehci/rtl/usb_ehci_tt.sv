@@ -4,7 +4,7 @@
 //
 // Root-port transaction translator: between the schedule engine's requests and usb_ehci_xact. While
 // the port is at high speed everything passes through. At full or low speed it answers split
-// transactions as the translator of a hub does (USB 2.0 sections 11.14 to 11.17), and runs the
+// transactions as the translator of a hub does (USB 2.0 sections 11.14 to 11.18), and runs the
 // transactions in them on the port. doc/root_port_tt.md has the reasons for what differs from a
 // hub.
 //
@@ -12,7 +12,11 @@
 // complete-split a NYET until the transaction has a result. An error on the port is tried up to
 // three times, and then a STALL. A result that nobody collects is dropped after 8 frames.
 //
-// Interrupt and isochronous splits are not there yet, and end like a packet that wasn't sent whole.
+// Interrupt: a start-split has no answer. The transaction runs on the port in the next microframes,
+// before any control and bulk one, and its result is for a complete-split later (see
+// usb_ehci_tt_periodic). Without a result that gets a NYET. An error is reported as one, with ERR.
+//
+// Isochronous splits are not there yet, and end like a packet that wasn't sent whole.
 
 `include "prim_assert.sv"
 
@@ -39,10 +43,13 @@ module usb_ehci_tt
   // The port. When it isn't enabled everything that is held for it is dropped.
   input  logic        enabled_i,
   input  usb_speed_e  speed_i,
-  input  logic        uframe_i,  // pulse: a microframe starts
-  output logic        result_o,  // pulse: a complete-split will have an answer now
+  input  logic        uframe_i,      // pulse: a microframe starts
+  input  logic [2:0]  uframe_num_i,  // the end of its number
+  input  logic [15:0] time_left_i,   // cycles until the port's next SOF
+  output logic        result_o,      // pulse: control or bulk complete-splits have an answer now
 
-  // usb_ehci_xact
+  // usb_ehci_xact, with the time that a transaction may take
+  output logic [15:0] xtime_left_o,
   output logic        xreq_valid_o,
   input  logic        xreq_ready_i,
   output xact_req_t   xreq_o,
@@ -56,8 +63,8 @@ module usb_ehci_tt
   input  logic [7:0]  xbuf_wdata_i
 );
 
-  // The largest packet of a control or bulk endpoint at full speed
-  localparam logic [10:0] MaxAsyncLen = 11'd64;
+  // The largest packet of an endpoint at full speed that isn't isochronous
+  localparam logic [10:0] MaxLen = 11'd64;
   localparam logic [1:0]  MaxTries = 2'd3;
   // Microframes until a result is dropped: 8 frames
   localparam logic [6:0]  MaxAge = 7'd64;
@@ -102,8 +109,11 @@ module usb_ehci_tt
   logic          newest_q, newest_d;  // the buffer that was taken last
   logic          run_q, run_d;        // usb_ehci_xact works for us
   logic          run_idx_q, run_idx_d;
+  logic          run_per_q, run_per_d;    // on an interrupt transaction
   logic          run_drop_q, run_drop_d;  // but the port was disabled since
   logic          hold_q, hold_d;      // what is next doesn't fit into the frame
+  logic          per_hold_q, per_hold_d;  // nor does the next interrupt transaction
+  logic [3:0]    per_idx_q, per_idx_d;    // the entry of an interrupt split
 
   // The speed changes only while the port is not enabled, and so nothing is held.
   logic pass;
@@ -119,30 +129,79 @@ module usb_ehci_tt
     end
   end
 
-  logic refuse, send_data;
-  assign refuse    = !enabled_i || !req_q.split.en || req_q.split.ep_type[0] ||
-                     (req_q.len > MaxAsyncLen);
+  logic refuse, late, interrupt, send_data;
+  assign refuse    = !enabled_i || !req_q.split.en || (req_q.split.ep_type == 2'd1) ||
+                     (req_q.len > MaxLen);
+  assign late      = req_q.periodic && (req_q.uframe != uframe_num_i);
+  assign interrupt = (req_q.split.ep_type == 2'd3);
   assign send_data = (req_q.kind != XactIn);
 
-  // What runs on the port next: the buffer that was taken first
-  logic run_next, run_start;
-  assign run_next  = (bufs_q[!newest_q].state == BufWaiting) ? !newest_q : newest_q;
-  assign run_start = (bufs_q[run_next].state == BufWaiting) && !run_q && !hold_q && enabled_i &&
-                     (state_q != StCheck);
+  ////////////////////////////
+  // Interrupt transactions //
+  ////////////////////////////
+
+  logic        per_match_done, per_take, per_full, per_add;
+  logic        per_look, per_valid, per_start, per_again, per_done;
+  logic [3:0]  per_match_idx, per_match_pid, per_add_idx, per_run_idx;
+  logic [6:0]  per_match_len;
+  xact_req_t   per_req;
+  logic [15:0] per_time;
 
   // Is the answer on the port one that belongs to the token?
-  logic run_ok;
+  logic       run_ok;
+  xact_kind_e run_kind;
+  assign run_kind = run_per_q ? per_req.kind : bufs_q[run_idx_q].kind;
   always_comb begin
     unique case (xrsp_i.pid)
       PidNak, PidStall:   run_ok = 1'b1;
-      PidAck:             run_ok = (bufs_q[run_idx_q].kind != XactIn);
-      PidData0, PidData1: run_ok = (bufs_q[run_idx_q].kind == XactIn);
+      PidAck:             run_ok = (run_kind != XactIn);
+      PidData0, PidData1: run_ok = (run_kind == XactIn);
       default:            run_ok = 1'b0;
     endcase
     if (xrsp_i.flags != '0) begin
       run_ok = 1'b0;
     end
   end
+
+  usb_ehci_tt_periodic #(
+    .NumEntries(16)
+  ) u_periodic (
+    .clk_i,
+    .rst_ni,
+    .clear_i     (!enabled_i),
+    .uframe_i,
+    .req_i       (req_q),
+    .match_done_o(per_match_done),
+    .match_idx_o (per_match_idx),
+    .match_pid_o (per_match_pid),
+    .match_len_o (per_match_len),
+    .take_i      (per_take),
+    .full_o      (per_full),
+    .add_idx_o   (per_add_idx),
+    .add_i       (per_add),
+    .run_look_o  (per_look),
+    .run_valid_o (per_valid),
+    .run_idx_o   (per_run_idx),
+    .run_req_o   (per_req),
+    .run_time_o  (per_time),
+    .run_start_i (per_start),
+    .run_again_i (per_again),
+    .run_done_i  (per_done),
+    .run_pid_i   (run_ok ? xrsp_i.pid : PidPreErr),
+    .run_len_i   (run_ok ? xrsp_i.len[6:0] : '0)
+  );
+
+  logic per_next;  // the next one for the port is an interrupt transaction
+  assign per_next = per_valid && !per_hold_q;
+
+  // usb_ehci_xact starts nothing that does not fit into this time.
+  assign xtime_left_o = (run_q && run_per_q && per_time < time_left_i) ? per_time : time_left_i;
+
+  // What runs on the port next: the buffer that was taken first
+  logic run_next, run_start;
+  assign run_next  = (bufs_q[!newest_q].state == BufWaiting) ? !newest_q : newest_q;
+  assign run_start = !run_q && enabled_i && (state_q != StCheck) &&
+                     (per_next || (bufs_q[run_next].state == BufWaiting && !hold_q && !per_look));
 
   always_comb begin
     state_d      = state_q;
@@ -154,13 +213,22 @@ module usb_ehci_tt
     newest_d     = newest_q;
     run_d        = run_q;
     run_idx_d    = run_idx_q;
+    run_per_d    = run_per_q;
     run_drop_d   = run_drop_q || !enabled_i;
     hold_d       = hold_q && !uframe_i;
+    per_hold_d   = per_hold_q && !uframe_i;
+    per_idx_d    = per_idx_q;
     result_o     = 1'b0;
     req_ready_o  = 1'b0;
     rsp_valid_o  = 1'b0;
     xreq_valid_o = 1'b0;
     xrsp_ready_o = 1'b0;
+
+    per_take     = 1'b0;
+    per_add      = 1'b0;
+    per_start    = 1'b0;
+    per_again    = 1'b0;
+    per_done     = 1'b0;
 
     for (int unsigned i = 0; i < 2; i++) begin
       if (bufs_q[i].state == BufDone && uframe_i) begin
@@ -178,10 +246,15 @@ module usb_ehci_tt
     if (run_start) begin
       xreq_valid_o = 1'b1;
       if (xreq_ready_i) begin
-        run_d                  = 1'b1;
-        run_idx_d              = run_next;
-        run_drop_d             = 1'b0;
-        bufs_d[run_next].state = BufRunning;
+        run_d      = 1'b1;
+        run_per_d  = per_next;
+        run_idx_d  = run_next;
+        run_drop_d = 1'b0;
+        if (per_next) begin
+          per_start = 1'b1;
+        end else begin
+          bufs_d[run_next].state = BufRunning;
+        end
       end
     end
     if (run_q) begin
@@ -189,7 +262,11 @@ module usb_ehci_tt
       if (xrsp_valid_i) begin
         run_d = 1'b0;
         if (!run_drop_q && enabled_i) begin
-          if (xrsp_i.flags.not_attempted) begin
+          if (run_per_q) begin
+            per_hold_d = xrsp_i.flags.not_attempted;
+            per_again  = xrsp_i.flags.not_attempted;
+            per_done   = !xrsp_i.flags.not_attempted;
+          end else if (xrsp_i.flags.not_attempted) begin
             hold_d                  = 1'b1;
             bufs_d[run_idx_q].state = BufWaiting;
           end else if (!run_ok && bufs_q[run_idx_q].tries != MaxTries - 2'd1) begin
@@ -239,6 +316,26 @@ module usb_ehci_tt
         state_d = StAnswer;
         if (refuse) begin
           rsp_d.flags.aborted = 1'b1;
+        end else if (late) begin
+          rsp_d.flags.not_attempted = 1'b1;
+        end else if (interrupt && req_q.split.complete) begin
+          per_idx_d = per_match_idx;
+          rsp_d.pid = PidNyet;
+          if (per_match_done) begin
+            rsp_d.pid = per_match_pid;
+            rsp_d.len = 11'(per_match_len);
+            per_take  = 1'b1;
+            if (per_match_len != '0) begin
+              state_d = StDeliver;
+            end
+          end
+        end else if (interrupt) begin
+          // Without a free entry it is lost, and the complete-splits get a NYET.
+          per_idx_d = per_add_idx;
+          per_add   = !per_full;
+          if (!per_full && send_data && req_q.len != '0) begin
+            state_d = StFill;
+          end
         end else if (req_q.split.complete) begin
           idx_d = match[1];
           if (match == '0) begin
@@ -285,8 +382,11 @@ module usb_ehci_tt
       StFill: begin
         cnt_d = cnt_q + 7'd1;
         if (cnt_q == req_q.len[6:0]) begin
-          bufs_d[idx_q].state = BufWaiting;
-          state_d             = StAnswer;
+          state_d = StAnswer;
+          // An interrupt transaction may start before this. The port is slower than the copy.
+          if (!interrupt) begin
+            bufs_d[idx_q].state = BufWaiting;
+          end
         end
       end
 
@@ -318,7 +418,10 @@ module usb_ehci_tt
 
   always_comb begin
     xreq_o = req_i;
-    if (!pass) begin
+    if (!pass && per_next) begin
+      xreq_o             = per_req;
+      xreq_o.low_on_full = per_req.low_on_full && (speed_i == SpeedFull);
+    end else if (!pass) begin
       xreq_o             = '0;
       xreq_o.kind        = bufs_q[run_next].kind;
       xreq_o.addr        = bufs_q[run_next].addr;
@@ -335,19 +438,23 @@ module usb_ehci_tt
 
   // Port a is for usb_ehci_xact, and port b for the copies from and to the packet buffer. What a
   // transaction from before the port was disabled still receives may have a new owner's place.
-  logic       copy_we;
-  logic [6:0] copy_addr, xact_addr;
-  logic [7:0] copy_rdata, xact_rdata;
-  logic [5:0] cnt_before;  // the byte that the memory gives now
+  // The first 128 bytes are for control and bulk, and the second half for the interrupt entries.
+  logic        copy_we;
+  logic [10:0] copy_addr, xact_addr;
+  logic [7:0]  copy_rdata, xact_rdata;
+  logic [5:0]  cnt_before;  // the byte that the memory gives now
+  logic [4:0]  copy_place, xact_place;
 
   assign cnt_before = cnt_q[5:0] - 6'd1;
   assign copy_we    = (state_q == StFill) && (cnt_q != '0);
-  assign copy_addr  = {idx_q, copy_we ? cnt_before : cnt_q[5:0]};
-  assign xact_addr  = {run_idx_q, xbuf_we_i ? xbuf_waddr_i[5:0] : xbuf_raddr_i[5:0]};
+  assign copy_place = interrupt ? {1'b1, per_idx_q} : {4'd0, idx_q};
+  assign xact_place = run_per_q ? {1'b1, per_run_idx} : {4'd0, run_idx_q};
+  assign copy_addr  = {copy_place, copy_we ? cnt_before : cnt_q[5:0]};
+  assign xact_addr  = {xact_place, xbuf_we_i ? xbuf_waddr_i[5:0] : xbuf_raddr_i[5:0]};
 
   prim_ram_2p #(
     .Width          (8),
-    .Depth          (128),
+    .Depth          (2048),
     .DataBitsPerMask(8)
   ) u_ram (
     .clk_a_i  (clk_i),
@@ -395,8 +502,11 @@ module usb_ehci_tt
       newest_q   <= 1'b0;
       run_q      <= 1'b0;
       run_idx_q  <= 1'b0;
+      run_per_q  <= 1'b0;
       run_drop_q <= 1'b0;
       hold_q     <= 1'b0;
+      per_hold_q <= 1'b0;
+      per_idx_q  <= '0;
     end else begin
       state_q    <= state_d;
       req_q      <= req_d;
@@ -407,8 +517,11 @@ module usb_ehci_tt
       newest_q   <= newest_d;
       run_q      <= run_d;
       run_idx_q  <= run_idx_d;
+      run_per_q  <= run_per_d;
       run_drop_q <= run_drop_d;
       hold_q     <= hold_d;
+      per_hold_q <= per_hold_d;
+      per_idx_q  <= per_idx_d;
     end
   end
 

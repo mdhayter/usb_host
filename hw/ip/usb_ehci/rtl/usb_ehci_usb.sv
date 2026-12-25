@@ -63,6 +63,7 @@ module usb_ehci_usb
   xact_rsp_t       xrsp;
   logic [12:0]     xbuf_raddr, xbuf_waddr;
   logic [7:0]      xbuf_rdata, xbuf_wdata;
+  logic [15:0]     xtime_left;
 
   if (RootPortTt) begin : gen_tt
     usb_ehci_tt u_tt (
@@ -82,7 +83,10 @@ module usb_ehci_usb
       .enabled_i   (port_state_o.enabled),
       .speed_i     (port_state_o.speed),
       .uframe_i    (uframe_o),
+      .uframe_num_i(frindex_o[2:0]),
+      .time_left_i (time_left),
       .result_o    (tt_result_o),
+      .xtime_left_o(xtime_left),
       .xreq_valid_o(xreq_valid),
       .xreq_ready_i(xreq_ready),
       .xreq_o      (xreq),
@@ -98,6 +102,7 @@ module usb_ehci_usb
   end else begin : gen_no_tt
     // Only high speed: port control enables the port at no other.
     assign tt_result_o = 1'b0;
+    assign xtime_left  = time_left;
     assign xreq_valid  = req_valid_i;
     assign req_ready_o = xreq_ready;
     assign xreq        = req_i;
@@ -122,7 +127,7 @@ module usb_ehci_usb
     .rsp_o        (xrsp),
     .enabled_i    (port_state_o.enabled),
     .speed_i      (port_state_o.speed),
-    .time_left_i  (time_left),
+    .time_left_i  (xtime_left),
     .uframe_i     (frindex_o[2:0]),
     .low_on_full_o(low_on_full),
     .tx_valid_o   (src_valid[2]),
