@@ -77,7 +77,7 @@ flowchart TD
 | Packet buffers | both | Hold OUT data before it is sent and IN data before it is written to memory | No |
 | Port control | `clk_usb_i` | Per port: power, connect and disconnect, reset with the high-speed detection handshake, suspend and resume, test modes, the speed of the device, and with `Companion` routing to the companion | Partly (`PORTSC`) |
 | Link | `clk_usb_i` | The UTMI+ client: sends and receives packets, shares the transmit side between SOF, chirp and transactions, and keeps the frame and microframe timer | No |
-| PHY adapter | `clk_usb_i` | Converts UTMI+ to ULPI for an external PHY (`usb_ehci_ulpi`, instantiated at the chip level), or nothing with a UTMI+ PHY macro | No |
+| PHY adapter | `clk_usb_i` | Converts UTMI+ to ULPI for an external PHY (`usb_ehci_ulpi`, instantiated at the chip level), `usb_ehci_fsls_phy`, a full- and low-speed PHY for two ordinary pins, or nothing with a UTMI+ PHY macro | No |
 
 ## Clock domains
 
@@ -529,6 +529,27 @@ It meets timing, as the imported link did, and the check fixes three things for 
 
 With a UTMI+ PHY macro on an ASIC there is no adapter: the macro connects to `utmi_req` and `utmi_rsp` directly.
 
+### Full and low speed without a PHY chip
+
+`usb_ehci_fsls_phy` takes the place of the adapter and the PHY for a port that has only a connector on ordinary FPGA pins, such as a USB host module on a Pmod connector.
+It has the UTMI+ and PHY register signals of the adapter, so the controller needs no parameter for it, and one port may have it while the other has a ULPI PHY.
+
+- **Speeds:** full and low speed only.
+  With `XcvrHigh` it drives SE0, as a high-speed PHY does with its terminations, and reports SE0, so the port never sees a chirp.
+  A device that can do high speed therefore comes up at full speed, by the same steps as behind a full-speed PHY.
+- **Pins:** a 3.3 V driver with one output enable for `D+` and `D-`, and the two lines read back.
+  The board supplies VBUS, and the series resistors and 15 kohm pull-downs that USB asks for; for a module next to the FPGA the pins' own pull-downs may do.
+  The block takes `D+` and `D-` through synchronizers, and drives them from registers that belong in the I/O blocks.
+- **Clock:** 60 MHz, from the chip's own clock generator, which is `clk_usb_i` for the port (or `clk_usb1_i`).
+  A full-speed bit is 5 cycles and a low-speed bit 40.
+- **Transmitter** (`usb_ehci_fsls_tx`): SYNC, bit stuffing, NRZI and the end of the packet, the preamble for a low-speed device behind a full-speed hub, and the low-speed keep-alive.
+  With bit stuffing off, a byte is a level on the line, as resume signalling needs.
+- **Receiver** (`usb_ehci_fsls_rx`): made from the one in Pavona's `usbdev`, changed to 60 MHz, to low speed and to UTMI+.
+- **What a PHY has and this doesn't:** VBUS sensing (`VbusValid` follows `DrvVbus`), overcurrent, and registers (every read gives 0).
+  The transceiver of a pin is not a USB one either: the levels and edge rates are the FPGA's, which is good enough for a short cable on a development board and not for certification.
+
+Alone it takes 167 LUTs and 81 registers on an Artix-7.
+
 ### Other ULPI PHYs
 
 The Genesys 2's TUSB1210 is the first target, but `usb_ehci_ulpi` must keep working with other ULPI PHYs, so that the controller can move to boards with them.
@@ -649,7 +670,7 @@ See [root_port_tt.md](root_port_tt.md).
 - The block goes in the top's description with `attr: "reggen_top"` while it lives in a top's `ip/` directory, or in Pavona's `hw/ip/` once upstream.
 - Its device port and its `dma` host port go in the crossbar description, with `dma` connected only to the memories that hold EHCI data structures and buffers.
 - `clk_usb_i` is an unmanaged clock from the PHY, with its reset, supplied by the chip level.
-- `utmi_req` and `utmi_rsp` go to the chip level, where `usb_ehci_ulpi` connects them to the ULPI pins.
+- `utmi_req` and `utmi_rsp` go to the chip level, where `usb_ehci_ulpi` connects them to the ULPI pins, or `usb_ehci_fsls_phy` to two ordinary pins.
 - With `Companion`, `usb_ohci`'s port signals connect to the `companion_*` signals instead of a PHY bridge.
 
 ### Mocha

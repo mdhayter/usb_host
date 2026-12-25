@@ -28,6 +28,9 @@ filesets:
       - rtl/usb_ehci_dma_tlul.sv
       - rtl/usb_ehci_fanout.sv
       - rtl/usb_ehci_frame_timer.sv
+      - rtl/usb_ehci_fsls_phy.sv
+      - rtl/usb_ehci_fsls_rx.sv
+      - rtl/usb_ehci_fsls_tx.sv
       - rtl/usb_ehci_iso.sv
       - rtl/usb_ehci_link.sv
       - rtl/usb_ehci_mover.sv

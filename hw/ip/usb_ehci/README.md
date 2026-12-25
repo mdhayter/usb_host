@@ -17,7 +17,7 @@ The [architecture](doc/architecture.md) describes how it is built.
 - 1 or 2 root-hub ports (parameter `NumPorts`; the registers have room for 8), each with port power control and overcurrent input, sharing one transaction engine.
 - Full- and low-speed devices on a root port served by an integrated root-port transaction translator (parameter `RootPortTt`, on by default).
 - Optionally, those devices handed to a companion OHCI controller (`usb_ohci`) by EHCI port routing instead (parameter `Companion`).
-- UTMI+ Level 3 PHY interface per port, with a ULPI adapter for an external PHY; with `Companion`, the PHY must have the full- and low-speed serial mode.
+- UTMI+ Level 3 PHY interface per port, with a ULPI adapter for an external PHY and a full- and low-speed PHY for two ordinary pins; with `Companion`, the PHY must have the full- and low-speed serial mode.
 - A packet buffer of 1024-byte slots shared by the ports and both directions (parameter `NumSlots`, default 4).
 - No high-bandwidth isochronous or interrupt endpoints (one packet per microframe).
 - Software access to each port's PHY registers (`PHY_ACC_<n>`, after DWC3's `GUSB2PHYACC`, with one 8-bit address), for PHY tuning by firmware or Linux's ULPI bus; writes only to the scratch and vendor-specific registers.
