@@ -24,9 +24,9 @@
 {
   testpoints: [
     {
-      name: sec_cm_bus_integrity
+      name: "sec_cm_bus_integrity"
       desc: "Verify the countermeasure(s) BUS.INTEGRITY."
-      stage: V2S
+      stage: "V2S"
       tests: ["usb_ehci_tl_intg_err"]
     }
   ]

@@ -8,26 +8,28 @@
 // interface (see ../doc/architecture.md, "Verification").
 {
   name: "usb_ehci"
-  import_testplans: ["hw/dv/tools/dvsim/testplans/csr_testplan.hjson",
-                     "hw/dv/tools/dvsim/testplans/alert_test_testplan.hjson",
-                     "hw/dv/tools/dvsim/testplans/intr_test_testplan.hjson",
-                     "hw/dv/tools/dvsim/testplans/tl_device_access_types_testplan.hjson",
-                     "hw/dv/tools/dvsim/testplans/stress_all_with_reset_testplan.hjson",
-                     "usb_ehci_sec_cm_testplan.hjson"]
+  import_testplans: [
+    "hw/dv/tools/dvsim/testplans/csr_testplan.hjson",
+    "hw/dv/tools/dvsim/testplans/alert_test_testplan.hjson",
+    "hw/dv/tools/dvsim/testplans/intr_test_testplan.hjson",
+    "hw/dv/tools/dvsim/testplans/tl_device_access_types_testplan.hjson",
+    "hw/dv/tools/dvsim/testplans/stress_all_with_reset_testplan.hjson",
+    "usb_ehci_sec_cm_testplan.hjson",
+  ]
   testpoints: [
     {
-      name: smoke
+      name: "smoke"
       desc: '''
             - Power a port with a high-speed device model attached and wait for the connect change.
             - Reset the port: the high-speed detection handshake runs and PORTSC.PED is set.
             - Run the asynchronous schedule with one queue head and a GET_DESCRIPTOR control transfer (SETUP, IN, OUT status).
             - Check the qTD write-back (bytes transferred, status, data toggle), the received data in memory and USBSTS.USBINT.
             '''
-      stage: V1
+      stage: "V1"
       tests: ["usb_ehci_smoke"]
     }
     {
-      name: port_connect_reset
+      name: "port_connect_reset"
       desc: '''
             - Attach and detach high-, full- and low-speed device models, with and without port power.
             - Check PORTSC.CCS, CSC, LS, PED and PEDC and USBSTS.PCD for each.
@@ -35,22 +37,22 @@
             - Reset a full- and a low-speed device with RootPortTt: no chirp, the port ends enabled, and PORTSC.PSPD gives the speed.
             - Reset a full-speed device with a companion: no chirp, the port ends disabled, and software hands it over with PORTSC.PO.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_port_connect_reset"]
     }
     {
-      name: companion_handover
+      name: "companion_handover"
       desc: '''
             - With Companion, check that every port belongs to the companion while CONFIGFLAG is 0.
             - Set CONFIGFLAG, attach a full- or low-speed device, set PORTSC.PO, and check that the companion's serial-mode traffic reaches the device and its received data reaches the companion.
             - Disconnect the device and check that ownership returns to this controller and the companion sees the disconnect.
             - Check STATUS.COMPANION and the port power path from companion_power.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_companion"]
     }
     {
-      name: async_schedule
+      name: "async_schedule"
       desc: '''
             - Bulk and control transfers on several queue heads in a circular list, with qTD chains of random lengths, maximum packet sizes up to 512 bytes and buffers that cross 4 KiB pages.
             - Short packets with and without an alternate next qTD pointer.
@@ -58,68 +60,68 @@
             - NAK, with the NAK count reload (QH.RL and NakCnt), and PING with NYET for high-speed OUT endpoints.
             - The reclamation bit and the empty-schedule detection, and USBSTS.ASS following USBCMD.ASE.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_async"]
     }
     {
-      name: async_advance_doorbell
+      name: "async_advance_doorbell"
       desc: '''
             - Remove a queue head from the list, ring the doorbell (USBCMD.IAAD) and check USBSTS.IAA is set only after the controller no longer holds a reference to the removed queue head.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_async"]
     }
     {
-      name: transaction_errors
+      name: "transaction_errors"
       desc: '''
             - Device models that time out, return bad CRC, bit-stuffing errors, babble and STALL.
             - Check the error counter (CERR) decrement and the halt at zero, the qTD status bits (XactErr, Babble, Halted), USBSTS.USBERRINT and that the queue head stops.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_errors"]
     }
     {
-      name: periodic_interrupt
+      name: "periodic_interrupt"
       desc: '''
             - Interrupt queue heads in the periodic frame list at several polling intervals, with the microframe start mask (S-mask).
             - Check that each runs in its microframes, and that the asynchronous schedule runs in the remaining time.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_periodic"]
     }
     {
-      name: isochronous_hs
+      name: "isochronous_hs"
       desc: '''
             - High-speed isochronous IN and OUT with iTDs: one packet per microframe, page crossing and the per-transaction status and length write-back.
             - An iTD transaction or periodic queue head with Mult above 1 (high-bandwidth, not supported): one packet runs and the transaction's Transaction Error status bit is set; the queue is not halted.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_iso"]
     }
     {
-      name: split_transactions
+      name: "split_transactions"
       desc: '''
             - Full- and low-speed devices behind a high-speed hub model with a transaction translator.
             - Control and bulk through start- and complete-splits on the asynchronous schedule.
             - Interrupt through queue heads with S-mask and C-mask, and isochronous through siTDs, some with a back pointer, on the periodic schedule.
             - Hub NYET, NAK, STALL and ERR on the complete-split, and the split transaction state in the overlay.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_split"]
     }
     {
-      name: packet_buffer
+      name: "packet_buffer"
       desc: '''
             - With NumSlots 2, 4 and 8: back-to-back bulk IN, then bulk OUT, then both, with every slot used in one direction at a time.
             - Slow DMA responses and a full packet buffer: transactions wait for a slot and run in a later microframe, with no protocol error, no lost data and no change to the data toggle.
             - Maximum-size packets (512-byte bulk, 1024-byte interrupt and isochronous) in every slot.
             - With NumPorts 2: both ports transfer in the same microframes, sharing the transaction engine and the slots.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_buffer"]
     }
     {
-      name: phy_access
+      name: "phy_access"
       desc: '''
             - Read the PHY model's vendor and product ID through PHY_ACC, and write and read back the scratch register.
             - Write and read back registers at addresses 0x30 to 0xFF: check on the ULPI bus that 0x00 to 0x3F use immediate access and 0x40 to 0xFF extended access (the 0x2F escape).
@@ -128,11 +130,11 @@
             - ERR = NO_CLOCK with the PHY in reset (PHY_CTRL.RESET) or low power mode, and ERR = TIMEOUT from a PHY model that stops answering.
             - Stop the PHY model's clock unprompted: PHY_STATUS.LOST and the phy_lost interrupt; not when the stop follows PHY_CTRL.RESET or suspend.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_phy_access"]
     }
     {
-      name: frame_timing
+      name: "frame_timing"
       desc: '''
             - FRINDEX counts microframes while running, and only while running.
             - An SOF goes out every 125 us with the frame number of FRINDEX.
@@ -140,72 +142,72 @@
             - USBCMD.ITC sets the most microframes between USBINT interrupts.
             - No transaction is started that could run past the end of its microframe.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_frame"]
     }
     {
-      name: suspend_resume
+      name: "suspend_resume"
       desc: '''
             - Suspend a port (PORTSC.SUSPEND), resume it from software (PORTSC.FPR) and from the device (remote wake), with the wake enables.
             - Check the port returns to high speed after resume and that SOFs restart.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_suspend_resume"]
     }
     {
-      name: overcurrent
+      name: "overcurrent"
       desc: '''
             - Assert usb_overcurrent: check PORTSC.OCA and OCC, the port powering off and disabling, and companion_overcurrent.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_overcurrent"]
     }
     {
-      name: host_system_error
+      name: "host_system_error"
       desc: '''
             - Return a TL-UL error response to a DMA read and to a DMA write.
             - Check USBSTS.HSE, USBSTS.HCHALTED, DMA_ERR_ADDR and the interrupt, and that a host controller reset recovers.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_hse"]
     }
     {
-      name: host_controller_reset
+      name: "host_controller_reset"
       desc: '''
             - USBCMD.HCRESET while running and while halted: check every register returns to its reset value and the ports stop.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_hcreset"]
     }
     {
-      name: port_test_modes
+      name: "port_test_modes"
       desc: '''
             - Each PORTSC.PTC test mode (J_STATE, K_STATE, SE0_NAK, Packet, FORCE_ENABLE) drives the line as USB 2.0 section 7.1.20 requires.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_test_modes"]
     }
     {
-      name: clock_domain_crossing
+      name: "clock_domain_crossing"
       desc: '''
             - Run with clk_usb_i stopped and in reset (STATUS.USB_ACTIVE is 0), then started, while the bus side is idle and while it is running.
             - Random ratios of clk_i to clk_usb_i within the supported range.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_cdc"]
     }
     {
-      name: root_port_tt_registers
+      name: "root_port_tt_registers"
       desc: '''
             - With RootPortTt, attach high-, full- and low-speed devices to a root port: check PORTSC.PSPD, that PORTSC.PO stays 0, and that HCSPARAMS.N_CC and N_PCC are 0.
             - Check that USBMODE.CM reads back the value written.
             - Without RootPortTt, check that PORTSC.PSPD and USBMODE read 0.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_root_tt_regs"]
     }
     {
-      name: root_port_tt_transfers
+      name: "root_port_tt_transfers"
       desc: '''
             - With RootPortTt, full- and low-speed device models on a root port: control, bulk, interrupt and isochronous transfers by split transactions to hub address 0.
             - A full-speed hub model on the root port, with full- and low-speed devices behind it: check the preamble before low-speed packets, and transfers with hub address 0 and with the hub's own address.
@@ -213,35 +215,35 @@
             - Complete-splits before the transaction has finished (NYET), and start-splits while the buffers are full (NAK).
             - Periodic pipeline: 16 start-splits in one microframe, IN data split over microframes, and transactions dropped or aborted when they run late.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_root_tt"]
     }
     {
-      name: root_port_tt_errors
+      name: "root_port_tt_errors"
       desc: '''
             - With RootPortTt, make the device time out, send a bad CRC, babble and STALL: check the three attempts and then STALL for control and bulk, ERR for periodic transfers, and that the next transfer to the endpoint works without a Clear-TT-Buffer request.
             - Abandon a transaction between its start- and complete-split: check that its buffer is free again.
             - Disconnect the device and reset the controller with transactions buffered: check that nothing of them is left for the next device.
             '''
-      stage: V2
+      stage: "V2"
       tests: ["usb_ehci_root_tt_errors"]
     }
   ]
   covergroups: [
     {
-      name: usb_ehci_xact_cg
+      name: "usb_ehci_xact_cg"
       desc: '''
             Transaction kind (SETUP, OUT, IN, PING, start-split, complete-split) crossed with the result (ACK, NAK, NYET, STALL, timeout, CRC error, babble) and the schedule it came from.
             '''
     }
     {
-      name: usb_ehci_port_cg
+      name: "usb_ehci_port_cg"
       desc: '''
             Device speed crossed with the port events: connect, reset, enable, suspend, resume, remote wake, disconnect, overcurrent and the owner.
             '''
     }
     {
-      name: usb_ehci_dma_cg
+      name: "usb_ehci_dma_cg"
       desc: '''
             DMA accesses by data structure (QH, qTD, iTD, siTD, frame list entry, data buffer) and direction, with page crossings and error responses.
             '''

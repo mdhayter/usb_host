@@ -15,8 +15,10 @@
 
   mapping: [
     {from: "hw/ip/usb_ulpi_fs_serial/dv/ulpi_phy_model.sv", to: "dv/ulpi_phy_model.sv"},
-    {from: "hw/ip/usb_ulpi_fs_serial/dv/ulpi_tusb1210_model_pkg.sv",
-     to: "dv/ulpi_tusb1210_model_pkg.sv"},
+    {
+      from: "hw/ip/usb_ulpi_fs_serial/dv/ulpi_tusb1210_model_pkg.sv",
+      to: "dv/ulpi_tusb1210_model_pkg.sv",
+    },
     {from: "hw/ip/usb_ulpi_fs_serial/rtl/usb_ulpi_pkg.sv", to: "rtl/usb_ulpi_pkg.sv"},
     {from: "LICENSE", to: "LICENSE"},
   ],
