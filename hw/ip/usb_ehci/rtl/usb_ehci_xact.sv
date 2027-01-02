@@ -364,6 +364,10 @@ module usb_ehci_xact
         if (tx_done_i) begin
           state_d         = expect_none ? StResult : StWaitRx;
           flags_d.aborted = cut_q;
+        end else if (rx_end_i && idx_q == '0) begin
+          // The device answered the token, so it took it for a data packet. It would drop the data.
+          flags_d.pid_err = 1'b1;
+          state_d         = StResult;
         end
       end
 

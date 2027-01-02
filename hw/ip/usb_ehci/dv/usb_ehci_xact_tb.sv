@@ -666,6 +666,25 @@ module usb_ehci_xact_tb;
     repeat (200) @(negedge clk);
   endtask
 
+  // A device that sends an ACK after the token. Nothing may follow from the host.
+  task automatic answer_token(int unsigned delay);
+    while (!(host_pkt && host_len == 3 &&
+             u_device.host_data[0][3:0] inside {PidOut, PidSetup})) begin
+      @(negedge clk);
+    end
+    repeat (delay) @(negedge clk);
+    u_device.dev_data[0] = pid_byte(PidAck);
+    dev_len              = 1;
+    dev_err              = 1'b0;
+    dev_send             = 1'b1;
+    @(negedge clk);
+    dev_send = 1'b0;
+    while (!rsp_valid) begin
+      @(negedge clk);
+      check(!(host_pkt && host_len == 11), "no data after an answer to the token");
+    end
+  endtask
+
   task automatic start_port();
     attach = 1'b1;
     repeat (300) @(negedge clk);
@@ -706,6 +725,23 @@ module usb_ehci_xact_tb;
       end
       check(broken_rules == 0, "no broken rules");
       check(missed == '0, "no missed SOFs");
+
+      // A low-speed device that answers the token of an OUT or a SETUP, which it took for a data
+      // packet: an error, and the data isn't sent.
+      if (speed != SpeedHigh) begin
+        for (int unsigned i = 0; i < 40; i++) begin
+          xreq             = '{kind: (i % 2 == 0) ? XactOut : XactSetup, len: 11'd8, default: '0};
+          xreq.low_on_full = (speed == SpeedFull);
+          while (32'(time_left) < 20_000) @(negedge clk);
+          fork
+            request(got);
+            answer_token((i < 4) ? 160 : $urandom_range(160, 20));
+          join
+          check(got.flags.pid_err && $onehot(got.flags), $sformatf("a token answered: %p", got));
+          while (dev_busy) @(negedge clk);
+          repeat (1000) @(negedge clk);
+        end
+      end
 
       // A packet that the PHY loses. Each packet of the transaction in turn
       lose_sofs = 1'b1;

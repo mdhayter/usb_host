@@ -27,7 +27,9 @@ module usb_ehci_link
   parameter logic [7:0] HighRxGap = 8'd4,
   // Full and low speed: 2 to 6.5 bit times, of 5 and 40 cycles (USB 2.0 section 7.1.18.1)
   parameter logic [7:0] FullGap   = 8'd10,
-  parameter logic [7:0] LowGap    = 8'd90,
+  // Low speed is 5 bit times: if a device takes a token for a data packet, its ACK must start
+  // before our data, or the two collide. A V-USB device's started up to 2.64 us (158 cycles) later.
+  parameter logic [7:0] LowGap    = 8'd200,
   // The longest wait for the line, for the start of a packet or for its end. Then it is aborted.
   parameter logic [12:0] MaxLineWait = 13'd4096
 ) (

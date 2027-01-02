@@ -244,7 +244,8 @@ package usb_ehci_pkg;
     logic not_attempted;  // it doesn't fit before the next SOF: nothing was sent
     logic aborted;        // a packet was not sent whole, or the port is not enabled
     logic timeout;        // no answer, or one that didn't end
-    logic pid_err;        // the identifier fails its check, or doesn't match the packet's length
+    logic pid_err;        // the identifier fails its check, or doesn't match the packet's length,
+                          // or the device answered the token of an OUT or a SETUP
     logic crc_err;        // the CRC16 is wrong, or the packet too short to have one
     logic rx_err;         // the PHY reported an error
     logic overflow;       // more payload than the request's len

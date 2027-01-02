@@ -400,6 +400,9 @@ It generates CRC5 and CRC16, checks received CRC16, applies the turnaround timeo
   One that does not fit is returned at once as not attempted, and the schedule engine tries it again in a later microframe (asynchronous) or reports it as missed (periodic, per EHCI's rules for each element).
 - **Payload that is still coming:** an isochronous OUT at full speed can start with the first part of its payload, for the root-port translator.
   If the next part is late, or the frame ends, the packet ends there with a wrong CRC, and the device drops it.
+- **An answer to the token:** a device that misses the start of an OUT or SETUP token can take the rest for a data packet, and acknowledge it.
+  It doesn't expect our data then, and would acknowledge and drop it.
+  So a packet that arrives between the token and the data ends the transaction with `pid_err`, without the data, and it is tried again like any other error.
 - **Low-speed device behind a full-speed hub:** the request says so, and the link then uses the PHY's `XcvrSelect` 3 for the transaction, but not for the SOFs.
 
 The order within a microframe is the schedule engine's, which asks for one transaction at a time.
@@ -411,6 +414,7 @@ The link (`usb_ehci_link`) is the client side of UTMI+ for one port: it sends a 
 It shares the transmitter between the chirp, the SOF generator and the transaction engine, at packet boundaries only, in that order of priority.
 
 - **Gaps:** the link keeps the time between packets that USB 2.0 asks for (section 7.1.18), from what it sees on the line: high speed after its own packet and after a received one, full speed, and low speed, also for low-speed packets on a full-speed bus.
+  At low speed it is 5 bit times of the 2 to 6.5 that are allowed, so that a wrong answer to a token comes before the next packet and not during it.
 - **The end of a packet** at full and low speed is the SE0 and the idle state after it, on `LineState`; at high speed it is a fixed time after the last byte.
   A line that doesn't get there within 4096 cycles, or is not idle when a packet should start, aborts the packet, so a device that is unplugged can't hold up its source.
 - **Received while sending:** a PHY may return the packet that it sends; the link drops what comes in then.
